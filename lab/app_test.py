@@ -1,0 +1,454 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["bcrypt", "dnspython", "playwright"]
+# ///
+"""Test the Modes app against a private AdGuard Home, on loopback only.
+
+Addresses in 127.0.1.0/24 stand for the children's network and 127.0.0.5 for
+their router. Every mode is checked by asking AdGuard for names as the device.
+
+    ./app_test.py                 the checks
+    ./app_test.py --shots DIR     also use the pages in a browser, with pictures
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import http.client
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import dns.message
+import dns.query
+
+import agh
+from profiles import STUDY
+from rule_forms import fake_upstream
+from rules import STUDY_MODE, whitelist
+
+APP = Path(__file__).resolve().parent.parent / "app" / "server.py"
+ROUTER, PASSWORD = "127.0.0.5", "correct horse battery"
+IPAD = ("16:00:00:00:00:01", "127.0.1.11")
+LAPTOP = ("5c:00:00:00:00:02", "127.0.1.12")
+PHONE = ("5c:00:00:00:00:03", "127.0.1.13")
+GAME, SCHOOL, AD = "games.example", "www.khanacademy.org", "ads.doubleclick.net"
+EXPECT = {"study": ("open", "blocked", "blocked"), "kid": ("open", "open", "blocked"),
+          "off": ("open", "open", "open")}
+failures = 0
+
+
+def check(what: str, ok: bool, detail: object = "") -> None:
+    global failures
+    failures += not ok
+    print(f"  {'ok  ' if ok else 'FAIL'} {what}" + (f"  [{detail}]" if detail != "" and not ok else ""), flush=True)
+
+
+class App:
+    """The app as a process, and a client that can call from any address."""
+
+    def __init__(self, server: agh.TestAGH, state: Path):
+        self.server, self.state, self.cookie = server, state, ""
+        self.port = agh.free_port()
+        self.start()
+
+    def start(self) -> None:
+        command = "import server, sys; print(server.hash_password(sys.argv[1]))"
+        made = subprocess.run([sys.executable, "-c", command, PASSWORD], cwd=APP.parent,
+                              capture_output=True, text=True, check=True)
+        user, password = agh.base64.b64decode(self.server._auth).decode().split(":", 1)
+        env = {"PATH": "/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "STATE_DIRECTORY": str(self.state),
+               "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": user,
+               "ADGUARD_PASSWORD": password, "ROUTER_IP": ROUTER, "CHILDREN_NET": "127.0.1.0/24",
+               "MODES_PASSWORD_HASH": made.stdout.strip(), "MODES_PORT": str(self.port)}
+        self.proc = subprocess.Popen(["setpriv", "--pdeathsig", "TERM", "/usr/bin/python3", str(APP)],
+                                     env=env | {"MODES_LISTEN": "127.0.0.1"}, stdout=subprocess.DEVNULL)
+        for _ in range(100):
+            with contextlib.suppress(OSError):
+                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
+                return
+            time.sleep(0.05)
+        raise RuntimeError("the app did not start")
+
+    def stop(self) -> None:
+        self.proc.terminate()
+        self.proc.wait(timeout=10)
+
+    def call(self, path: str, body: object = None, source: str = "127.0.0.9",
+             headers: dict | None = None, chunked: bool = False) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15, source_address=(source, 0))
+        send = {"Content-Type": "application/json", "Cookie": self.cookie} | (headers or {})
+        data = None if body is None else json.dumps(body).encode()
+        conn.request("GET" if body is None else "POST", path, iter([data]) if chunked else data,
+                     send, encode_chunked=chunked)
+        reply = conn.getresponse()
+        data = reply.read()
+        if found := re.match(r"(modes=[^;]+)", reply.getheader("Set-Cookie") or ""):
+            self.cookie = found[1]
+        conn.close()
+        return reply.status, json.loads(data) if data[:1] == b"{" else {"page": data.decode(errors="replace")}
+
+    def hosts(self, *devices: tuple[str, str, str]) -> int:
+        """Send the router's list, in the form luci-rpc getHostHints gives."""
+        hints = {mac.upper(): {"ipaddrs": [ip], "ip6addrs": [], "name": f"{name}.lan"} for mac, ip, name in devices}
+        hints["02:00:00:00:00:FE"] = {"ipaddrs": ["127.0.1.1"], "name": "router.lan"}
+        return self.call("/router/devices", hints, ROUTER,
+                         {"Transfer-Encoding": "chunked"}, chunked=True)[0]  # as uclient-fetch does
+
+
+def answer(server: agh.TestAGH, name: str, source: str) -> str:
+    reply = dns.query.udp(dns.message.make_query(name, "A"), "127.0.0.1", port=server.dns_port,
+                          source=source, timeout=10)
+    return "blocked" if "0.0.0.0" in str(reply.answer) else "open"
+
+
+def expect(server: agh.TestAGH, who: str, ip: str, mode: str) -> None:
+    got = tuple(answer(server, name, ip) for name in (SCHOOL, GAME, AD))
+    check(f"{who}: {mode}", got == EXPECT[mode], got)
+
+
+def run(server: agh.TestAGH, app: App) -> None:
+    print("Access")
+    check("no state without logging in", app.call("/api/state")[0] == 401)
+    check("no changes without logging in", app.call("/api/devices/put", {"mac": IPAD[0], "name": "X"})[0] == 401)
+    check("wrong password refused", app.call("/api/login", {"password": "wrong"})[0] == 401)
+    check("a form post from another site is refused",
+          app.call("/api/login", {"password": PASSWORD}, headers={"Content-Type": "text/plain"})[0] == 415)
+    check("right password accepted", app.call("/api/login", {"password": PASSWORD})[0] == 200)
+    check("a huge request is refused", app.call("/api/login", {"password": "x" * 600_000})[0] == 413)
+    check("only the router may send the device list", app.call("/router/devices", {}, "127.0.1.11")[0] == 403)
+    check("files outside static/ are not served", app.call("/../server.py")[0] == 404)
+    for _ in range(8):
+        app.call("/api/login", {"password": "guess"}, "127.0.1.99")
+    check("guessing is stopped", app.call("/api/login", {"password": PASSWORD}, "127.0.1.99")[0] == 429)
+
+    print("Before anything is set up")
+    check("the router's list is taken", app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel")) == 200)
+    state = app.call("/api/state")[1]
+    check("the three devices are listed, the router is not", len(state["strangers"]) == 3, state["strangers"])
+    expect(server, "an unknown device", IPAD[1], "study")
+
+    print("Pairing with a code")
+    state = app.call("/api/pairing/start", {})[1]
+    code = state["pairing"]["code"]
+    wrong = f"{(int(code) + 1) % 10**6:06}"
+    check("a wrong code is refused", app.call("/api/claim", {"code": wrong}, IPAD[1])[0] == 400)
+    check("a device outside the children's network is refused", app.call("/api/claim", {"code": code})[0] == 400)
+    check("the right code is taken", app.call("/api/claim", {"code": f"{code[:3]} {code[3:]}"}, IPAD[1])[0] == 200)
+    pairing = app.call("/api/state")[1]["pairing"]
+    check("the parent's page sees which device it is", (pairing["mac"], pairing["host_name"]) == (IPAD[0], "iPad"), pairing)
+    status, state = app.call("/api/devices/put", {"mac": IPAD[0], "name": "Blue iPad"})
+    check("the device is added", status == 200 and state["devices"][0]["name"] == "Blue iPad", state)
+    app.call("/api/devices/put", {"mac": LAPTOP[0], "name": "Laptop", "mode": "kid"})
+    expect(server, "a device set up to start on kid", LAPTOP[1], "kid")
+    check("the device's own page shows its mode",
+          app.call("/api/device", source=IPAD[1])[1] == {"known": True, "name": "Blue iPad",
+                                                         "mode": "study", "next": None})
+    page = app.call("/", headers={"Host": "setup.home.arpa"})[1]["page"]
+    check("setup.home.arpa opens the setup page", "Set up this device" in page)
+
+    ipad, laptop = IPAD[0], LAPTOP[0]
+    print("Switching")
+    for a, b in (("study", "off"), ("kid", "study"), ("off", "kid")):
+        started = time.monotonic()
+        app.call("/api/modes", {"changes": [{"mac": ipad, "mode": a}, {"mac": laptop, "mode": b}]})
+        spent = time.monotonic() - started
+        expect(server, f"the iPad ({spent * 1000:.0f} ms)", IPAD[1], a)
+        expect(server, "the laptop", LAPTOP[1], b)
+    expect(server, "the phone nobody set up", PHONE[1], "study")
+    check("an unknown mode is refused", app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "party"}]})[0] == 400)
+
+    print("Timers")
+    app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "study"}]})
+    state = app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "off", "until": time.time() + 3}]})[1]
+    check("a timer goes back to the mode before", state["devices"][0]["then"] == "study", state["devices"][0])
+    expect(server, "the iPad during the timer", IPAD[1], "off")
+    time.sleep(5)
+    expect(server, "the iPad after the timer", IPAD[1], "study")
+    check("a time in the past is refused",
+          app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "off", "until": 5}]})[0] == 400)
+
+    print("Schedules")
+    others = "others"
+
+    def mode_all(mode: str, *macs: str) -> None:
+        app.call("/api/modes", {"changes": [{"mac": m, "mode": mode} for m in macs]})
+
+    mode_all("kid", ipad, laptop)
+    if time.localtime().tm_sec > 50:  # leave time to set up before the minute
+        time.sleep(12)
+    soon = (time.localtime().tm_hour * 60 + time.localtime().tm_min + 1) % 1440
+    later, before = (soon + 600) % 1440, (soon - 60) % 1440
+
+    def plan(mac: str, *changes: tuple[int, str | None], follows: bool = True) -> tuple[int, dict]:
+        return app.call("/api/schedule", {"mac": mac, "follows": follows,
+                                          "changes": [{"at": at, "mode": mode} for at, mode in changes]})
+
+    # Everyone goes off for ten hours; the laptop has a period of its own around that time.
+    app.call("/api/devices/put", {"mac": PHONE[0], "name": "Phone", "mode": "study"})
+    app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "kid", "minutes": 300, "then": "study"}]})
+    plan("all", (soon, "off"), (later, None))
+    plan(laptop, (before, "kid"), ((soon + 5) % 1440, None))
+    plan(PHONE[0], follows=False)
+    status, state = plan(others, (soon, "off"), (later, "study"))
+    check("the next change is announced",
+          status == 200 and [d["next"] and d["next"]["mode"] for d in state["devices"]] == ["off", "off", None], state)
+    expect(server, "the iPad before the time", IPAD[1], "kid")
+    time.sleep(62 - time.localtime().tm_sec)
+    expect(server, "the iPad after it, its timer ended", IPAD[1], "off")
+    expect(server, "the laptop, inside a period of its own", LAPTOP[1], "kid")
+    expect(server, "the phone, which does not follow schedules", PHONE[1], "study")
+    expect(server, "a device nobody set up, by its own schedule", "127.0.1.77", "off")
+    after = app.call("/api/state")[1]["devices"][0]["next"]
+    check("after the period comes the mode from before it", after["mode"] == "study", after)
+    mode_all("study", ipad, others)
+    time.sleep(3)
+    expect(server, "the iPad, switched by hand during the period", IPAD[1], "study")
+    app.call("/api/devices/remove", {"mac": PHONE[0]})
+
+    def restart(schedules_on: bool) -> None:
+        """As if the app had been stopped since yesterday."""
+        app.stop()
+        file = app.state / "modes.json"
+        saved = json.loads(file.read_text())
+        saved["schedules_on"] = schedules_on
+        saved["devices"][0]["since"] -= 86400
+        file.write_text(json.dumps(saved))
+        app.start()
+        time.sleep(1.5)
+
+    restart(schedules_on=False)
+    expect(server, "a missed change with all schedules off", IPAD[1], "study")
+    app.call("/api/schedules", {"on": True})
+    time.sleep(1.5)
+    expect(server, "switching schedules on changes nothing by itself", IPAD[1], "study")
+    restart(schedules_on=True)
+    expect(server, "a change missed while the app was stopped", IPAD[1], "off")
+    for bad in ([(1440, "kid")], [(5, "x")], [(5, "kid"), (5, "off")]):
+        if plan(ipad, *bad)[0] != 400:
+            check(f"a bad schedule is refused: {bad}", False)
+    check("'Everything else' cannot be removed", app.call("/api/devices/remove", {"mac": others})[0] == 400)
+    for mac in ("all", ipad, laptop, others):
+        plan(mac)
+
+    print("Addresses change")
+    app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "off"}, {"mac": laptop, "mode": "study"}]})
+    app.hosts((IPAD[0], "127.0.1.21", "iPad"), (*LAPTOP, "laptop"))
+    expect(server, "the iPad at its new address", "127.0.1.21", "off")
+    expect(server, "its old address", IPAD[1], "study")
+    app.hosts((IPAD[0], LAPTOP[1], "iPad"), (LAPTOP[0], "127.0.1.21", "laptop"))
+    expect(server, "the two swap: the iPad", LAPTOP[1], "off")
+    expect(server, "the two swap: the laptop", "127.0.1.21", "study")
+    app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (PHONE[0], IPAD[1], "Pixel"))
+    expect(server, "an address two devices claim", IPAD[1], "study")
+    app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
+
+    print("Names and removing")
+    check("rename", app.call("/api/devices/put", {"mac": ipad, "name": "Red iPad"})[0] == 200)
+    expect(server, "the iPad after the rename", IPAD[1], "off")
+    check("a name twice is refused", app.call("/api/devices/put", {"mac": PHONE[0], "name": "red ipad"})[0] == 400)
+    app.call("/api/modes", {"changes": [{"mac": laptop, "mode": "off"}]})
+    app.call("/api/devices/remove", {"mac": laptop})
+    expect(server, "the laptop, removed", LAPTOP[1], "study")
+    server.api("clients/add", {"name": "Printer", "ids": ["10.9.9.9"], "tags": [], "upstreams": []})
+    check("a name AdGuard already uses is refused",
+          app.call("/api/devices/put", {"mac": PHONE[0], "name": "Printer"})[0] == 400)
+    check("and nothing is left behind", len(app.call("/api/state")[1]["devices"]) == 1)
+
+    print("What the modes do")
+    says = app.call("/api/explain")[1]
+    check("study shows the list's services, none missing",
+          [s["name"] for s in says["sites"]][:2] == ["Khan Academy", "IEW"]
+          and not any(s["missing"] for s in says["sites"]) and says["other"] == [], says)
+    shown = {d for s in says["sites"] for d in s["domains"]}
+    check("each listed address opens in study", all(answer(server, d, LAPTOP[1]) == "open" for d in shown),
+          [d for d in shown if answer(server, d, LAPTOP[1]) != "open"])
+    check("blocked services, lists and safe search come from AdGuard",
+          (says["services"], says["lists"][0]["name"], says["adult"], "youtube" in says["safe_search"])
+          == (["Reddit"], "AdGuard DNS filter", True, True), says)
+    server.api("blocked_services/update", {"ids": ["reddit", "tiktok"], "schedule": {"time_zone": "UTC"}}, "PUT")
+    check("a change in AdGuard shows", app.call("/api/explain")[1]["services"] == ["Reddit", "TikTok"])
+
+    print("Restarts and failures")
+    app.stop()
+    expect(server, "the iPad with the app stopped", IPAD[1], "off")
+    app.start()
+    status, state = app.call("/api/state")
+    check("still logged in, devices remembered", status == 200 and len(state["devices"]) == 1, state)
+    server.api("clients/delete", {"name": "Red iPad"})
+    app.hosts((*IPAD, "iPad2"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
+    expect(server, "a client deleted in AdGuard comes back", IPAD[1], "off")
+    time.sleep(2)
+    check("no problems reported", app.call("/api/state")[1]["problems"] == [], app.call("/api/state")[1]["problems"])
+    names = {c["name"] for c in server.api("clients")["clients"]}
+    app.call("/api/devices/remove", {"mac": ipad})
+    left = {c["name"] for c in server.api("clients")["clients"]}
+    check("removing a device removes only its client", names - left == {"Red iPad"} and "Printer" in left, left)
+
+
+def shots(app: App, folder: Path) -> None:
+    from playwright.sync_api import sync_playwright
+
+    from harness import CHROME_DIR
+
+    folder.mkdir(parents=True, exist_ok=True)
+    app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel-9"), ("5c:00:00:00:00:04", "127.0.1.14", "Chromebook"))
+    print("Pages in a browser")
+    errors: list[str] = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=str(CHROME_DIR / "chrome"))
+        phone = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2,
+                                    has_touch=True, is_mobile=True)
+        page = phone.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: m.type == "error" and "401" not in m.text and errors.append(m.text))
+
+        def shot(name: str) -> None:
+            page.wait_for_timeout(400)
+            wide = page.evaluate("document.documentElement.scrollWidth > innerWidth")
+            check(f"{name}: no sideways scroll", not wide)
+            page.screenshot(path=folder / f"{name}.png")
+
+        page.goto(f"http://127.0.0.1:{app.port}/")
+        page.wait_for_selector("#login:not([hidden])")
+        shot("phone-login")
+        page.fill("#password", PASSWORD)
+        page.click("#login button")
+        page.wait_for_selector(".empty")
+        shot("phone-empty")
+        page.click("[data-add]")
+        page.wait_for_selector(".code")
+        shot("phone-code")
+        code = re.sub(r"\D", "", page.inner_text(".code"))
+        app.call("/api/claim", {"code": code}, IPAD[1])
+        page.wait_for_selector("#device", timeout=20000)
+        page.fill("#device-name", "Blue iPad")
+        shot("phone-set-up")
+        page.click("#device .main")
+        page.wait_for_selector(".device")
+        for name, new, mode in (("laptop", "Family laptop", "kid"), ("Pixel-9", "Pixel", "off")):
+            page.locator("#strangers li", has_text=name).get_by_role("button").click()
+            page.fill("#device-name", new)
+            page.click(f"[data-start={mode}]")
+            page.click("#device .main")
+            page.wait_for_selector(f".device.{mode}:has-text('{new}')")
+        page.click("#plan-all")
+        shot("phone-plan-empty")
+        page.click("#more")
+        shot("phone-plan")
+        check("a first period is a night", page.inner_text(".zone-edit small") == "10:00 PM to 7:00 AM, overnight",
+              page.inner_text(".zone-edit small"))
+        track, grip = page.locator(".track").bounding_box(), page.locator("[data-end=from]").bounding_box()
+        page.mouse.move(grip["x"] + 22, grip["y"] + 22)
+        page.mouse.down()
+        page.mouse.move(track["x"] + track["width"] * 21 / 24, grip["y"] + 22, steps=8)
+        page.mouse.up()
+        check("dragging the start to 9 PM", page.inner_text("#from") == "9:00 PM", page.inner_text("#from"))
+        page.click("#save-plan")
+        page.wait_for_selector("#sheet:not([open])", state="attached")
+        page.click(".device.kid .day")
+        page.click("#more")
+        page.click("#from")
+        for key in ("hour='3'", "half='720'"):
+            page.click(f"[data-{key}]")
+        shot("phone-time")
+        page.click("#to")
+        for key in ("hour='9'", "half='720'", "hour='3'", "minute='45'"):  # over the night and back
+            page.click(f"[data-{key}]")
+        page.click("#to")
+        check("a short period", page.inner_text(".zone-edit small") == "3:00 PM to 3:45 PM", page.inner_text(".zone-edit small"))
+        page.mouse.click(track["x"] + track["width"] * .4, page.locator(".track").bounding_box()["y"] + 20)
+        shot("phone-plan-blank")
+        page.mouse.click(track["x"] + track["width"] * (15.4 / 24) + 12, page.locator(".track").bounding_box()["y"] + 20)
+        check("a tap close to a short period picks it", page.inner_text(".zone-edit small") == "3:00 PM to 3:45 PM")
+        shot("phone-plan-short")
+        page.set_viewport_size({"width": 1280, "height": 860})
+        shot("computer-plan")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.click("#save-plan")
+        page.wait_for_selector("#sheet:not([open])", state="attached")
+        day = next(d for d in app.call("/api/state")[1]["devices"] if d["mode"] == "kid")["day"]
+        check("the device's day joins both schedules", day == [
+            {"at": 420, "mode": None}, {"at": 900, "mode": "study"}, {"at": 945, "mode": None}, {"at": 1260, "mode": "study"}], day)
+        page.click(".device.off .when")
+        page.click("[data-m='60']")
+        shot("phone-timer")
+        page.click("#start")
+        page.wait_for_selector(".device.off .when:has-text('Until')")
+        page.evaluate("document.getElementById('toast').innerHTML = ''; scrollTo(0, 0)")
+        shot("phone-home")
+        page.screenshot(path=folder / "phone-home-full.png", full_page=True)
+        page.locator(".device .name").first.click()
+        shot("phone-device")
+        page.click("[data-close]")
+        page.click("#explain")
+        page.wait_for_selector(".modes")
+        page.locator(".sites summary").first.click()
+        shot("phone-study")
+        page.evaluate("document.getElementById('sheet').scrollTop = 9999")
+        shot("phone-study-end")
+        page.click("#see-kid")
+        page.evaluate("document.getElementById('sheet').scrollTop = 0")
+        shot("phone-kid")
+        page.click("#see-off")
+        shot("phone-off")
+        page.set_viewport_size({"width": 1280, "height": 860})
+        shot("computer-modes")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.click("[data-close]")
+        page.click("#all-study")
+        page.wait_for_selector("#toast button")
+        check("all devices on study", page.locator(".device.study").count() == 4)
+        page.click("#toast button")
+        page.wait_for_selector(".device.off")
+        check("undo brings every mode back", page.locator(".device.kid").count() == 1
+              and "Until" in page.inner_text(".device.off .when"))
+        page.emulate_media(color_scheme="dark")
+        shot("phone-dark")
+        page.emulate_media(color_scheme="light")
+        page.set_viewport_size({"width": 1280, "height": 860})
+        shot("computer-home")
+        page.set_viewport_size({"width": 320, "height": 640})
+        shot("small-home")
+        small = [b.evaluate("e => e.getBoundingClientRect().height") for b in page.locator("#app button:visible").all()]
+        check("every button is at least 44 px high", min(small) >= 44, min(small))
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.goto(f"http://127.0.0.1:{app.port}/setup")
+        page.wait_for_selector("#code")
+        shot("device-setup")
+        browser.close()
+    check("no script errors", not errors, errors)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--shots", type=Path, metavar="DIR")
+    args = ap.parse_args()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    threading.Thread(target=fake_upstream, args=(sock,), daemon=True).start()
+    os.environ.pop("STATE_DIRECTORY", None)
+    with (agh.TestAGH(whitelist(STUDY, STUDY_MODE), [f"127.0.0.1:{sock.getsockname()[1]}"]) as server,
+          tempfile.TemporaryDirectory(dir=agh.STATE) as state):
+        app = App(server, Path(state))
+        try:
+            run(server, app)
+            if args.shots:
+                shots(app, args.shots)
+        finally:
+            app.stop()
+    print(f"\n{failures} failed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

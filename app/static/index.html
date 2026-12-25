@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Modes</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14181a" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Modes">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<form id="login" class="gate" hidden>
+  <img src="icon.png" alt="" width="88" height="88">
+  <h1>Modes</h1>
+  <label for="password">Password</label>
+  <input id="password" type="password" autocomplete="current-password" required>
+  <p class="error" id="login-error" role="alert"></p>
+  <button class="main">Log in</button>
+</form>
+
+<div id="app" hidden>
+  <header>
+    <h1>Modes</h1>
+    <button id="explain" class="plain">What they do</button>
+    <button id="add-top" class="main">Add a device</button>
+  </header>
+  <div id="problems" role="status"></div>
+  <section id="all" aria-label="All devices"></section>
+  <main id="devices"></main>
+  <section id="strangers"></section>
+  <button id="log-out" class="soft">Log out on this device</button>
+  <div class="bar"><button id="add-bottom" class="main">Add a device</button></div>
+</div>
+
+<dialog id="sheet" aria-labelledby="sheet-title"><div id="sheet-body"></div></dialog>
+<div id="toast" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>

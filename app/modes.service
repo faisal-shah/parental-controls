@@ -1,0 +1,20 @@
+# Copy to /etc/systemd/system/. Settings are in /etc/modes.env (README.md).
+[Unit]
+Description=Modes: switch devices between study, kid and no filter in AdGuard Home
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -B /opt/parental-controls/app/server.py
+EnvironmentFile=/etc/modes.env
+DynamicUser=yes
+StateDirectory=modes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

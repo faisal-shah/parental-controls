@@ -42,8 +42,9 @@ flowchart LR
 | `./resolve.py --domains FILE NAME...` | Shows what a list does to specific names |
 | `./youtube_probe.py --page URL --allow DOMAINS` | Tests whether an embedded YouTube video plays |
 | `./profiles.py` | Switches devices between study, kid and off modes on the test AdGuard |
-| `./study.py` | Builds the combined list and its rule |
-| `./devices.py IMAGE` | Tells devices behind a router apart and switches their modes, on a network of virtual machines (`vmnet.py`); needs KVM and an [OpenWrt image](https://downloads.openwrt.org/releases/24.10.0/targets/x86/64/) |
+| `./app_test.py --shots DIR` | Runs the app against the test AdGuard: pairing, switching, timers, schedules, failures, and its pages in a browser |
+| `./study.py` | Builds the combined list, its rule, and the copy the app shows |
+| `./devices.py IMAGE` | Runs the router settings, AdGuard and the app together on a network of virtual machines (`vmnet.py`); needs KVM and an [OpenWrt image](https://downloads.openwrt.org/releases/24.10.0/targets/x86/64/) |
 
 Exit status is 0 when everything passed.
 

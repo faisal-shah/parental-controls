@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
 """Build the study-mode list and its AdGuard rule from the per-site lists.
 
-Writes whitelist/study-mode.txt and study-mode-rule.txt. The rule applies to
-devices with AdGuard's user_child tag. Edit a site's domains.txt and run this
+Writes whitelist/study-mode.txt, study-mode-rule.txt for AdGuard, and
+study-mode.json, which the app shows. The rule applies to devices with AdGuard's
+user_child tag. Edit a site's domains.txt and run this
 again.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
 from rules import STUDY_MODE, read_domains, whitelist
 
 ROOT = Path(__file__).resolve().parent.parent / "whitelist"
-SITES = ("khanacademy", "iew", "zoom", "gmail", "google-drive", "google-search", "wikipedia")
+SITES = {"khanacademy": "Khan Academy", "iew": "IEW", "zoom": "Zoom", "gmail": "Gmail",
+         "google-drive": "Google Drive, Docs, Sheets, Slides", "google-search": "Google Search",
+         "wikipedia": "Wikipedia"}
 
 
 def covered(domain: str, domains: set[str]) -> bool:
@@ -34,6 +38,8 @@ def main() -> int:
         seen.update(domains)
     (ROOT / "study-mode.txt").write_text("\n".join(out) + "\n")
     (ROOT / "study-mode-rule.txt").write_text(whitelist(every, STUDY_MODE))
+    (ROOT / "study-mode.json").write_text(json.dumps(
+        [{"name": name, "domains": sorted(lists[site])} for site, name in SITES.items()], indent=1) + "\n")
     print(f"{len(every)} domains from {', '.join(SITES)}")
     return 0
 

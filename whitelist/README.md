@@ -2,7 +2,7 @@
 
 Everything is blocked except the sites here. `study-mode.txt` is the combined
 list and `study-mode-rule.txt` the AdGuard Home rule, for devices with the
-`user_child` tag. Both are generated: edit a site's `domains.txt`, then run
+`user_child` tag. `study-mode.json` is what the app shows. All three are generated: edit a site's `domains.txt`, then run
 `lab/study.py`.
 
 | Site | State |

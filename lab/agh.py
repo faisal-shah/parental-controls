@@ -163,13 +163,13 @@ class TestAGH:
         raise RuntimeError("test AdGuard did not start:\n"
                            + (self.dir / "agh.log").read_text())
 
-    def api(self, path: str, body: dict | None = None) -> dict | None:
-        """GET, or POST when a body is given."""
+    def api(self, path: str, body: dict | None = None, method: str | None = None) -> dict | None:
+        """GET, or POST when a body is given, unless `method` says otherwise."""
         req = urllib.request.Request(
             f"http://127.0.0.1:{self.http_port}/control/{path}",
             data=None if body is None else json.dumps(body).encode(),
             headers={"Authorization": f"Basic {self._auth}",
-                     "Content-Type": "application/json"})
+                     "Content-Type": "application/json"}, method=method)
         with urllib.request.urlopen(req, timeout=20) as r:
             reply = r.read()
         return json.loads(reply) if reply.startswith((b"{", b"[")) else None
