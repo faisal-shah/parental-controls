@@ -1,4 +1,4 @@
-"""Khan Academy, signed out: the automated form of whitelist/khanacademy/CHECKLIST.md.
+"""Khan Academy, signed out: the automated form of sites/khanacademy/CHECKLIST.md.
 
 Every check starts from its own page load, so one failure does not cascade.
 A check returns a short description of what it saw, or raises.

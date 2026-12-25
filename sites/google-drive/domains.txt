@@ -1,4 +1,5 @@
-# Google Drive, Docs, Sheets, Slides. From Google's Drive firewall article.
+# Google Drive, Docs, Sheets, Slides
+# From Google's Drive firewall article.
 # Sign-in, APIs and shared files come from the Gmail list.
 drive.google.com                            # Drive
 docs.google.com                             # Docs, Sheets, Slides and Forms editors

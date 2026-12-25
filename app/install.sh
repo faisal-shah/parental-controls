@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Install the app as a service on this machine. Run it again after each git pull.
+#
+#   app/install.sh     as root, on Debian 12 or later
+#
+# The settings of this machine are in /etc/modes.env. The first run creates it.
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+settings=/etc/modes.env
+
+fail() {
+    echo "$*" >&2
+    exit 1
+}
+
+[[ $EUID -eq 0 ]] || fail "Run this as root."
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || fail "Python 3.11 or later is needed."
+
+if [[ ! -e $settings ]]; then
+    install -m 600 -- "$repo/app/modes.env.example" "$settings"
+    echo "Fill in $settings, then run this again."
+    exit 0
+fi
+
+# Look at the profiles before touching the app that is running.
+PROFILES=$(sed -n 's/^PROFILES=//p' "$settings") python3 -B "$repo/app/server.py" check ||
+    fail "Nothing was changed; the app keeps running as before."
+
+sed "s|@REPO@|$repo|" "$repo/app/modes.service" >/etc/systemd/system/modes.service
+systemctl daemon-reload
+systemctl enable --quiet modes
+systemctl restart modes
+
+log() {
+    journalctl --quiet --output=cat "_SYSTEMD_INVOCATION_ID=$(systemctl show --value --property=InvocationID modes)"
+}
+for _ in {1..10}; do
+    sleep 1
+    if log | grep -q '^listening on'; then
+        sleep 2 # long enough for a first word with AdGuard
+        log
+        echo "The app is running. Its clock, which schedules follow, says $(date '+%H:%M %Z')."
+        exit 0
+    fi
+done
+journalctl --quiet --output=cat --lines=1 _SYSTEMD_UNIT=modes.service >&2
+fail "The app did not start. Correct the above, then run this again."

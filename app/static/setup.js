@@ -1,20 +1,21 @@
 "use strict";
-// The page a device opens for itself: enter the code, or see the current mode.
+// The page a device opens for itself: enter the code, or see its profile.
 const page = document.getElementById("page");
-const esc = text => String(text ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const SAYS = {study: "Study", kid: "Kid", off: "No filter"};
-const WHAT = {study: "The sites for school are open.", kid: "Most sites are open.", off: "Nothing extra is blocked."};
 let sent = false, last = "";
 
 function draw(device) {
   const key = JSON.stringify([device, sent]);
   if (key === last) return;
   last = key;
+  page.className = "setup";
+  page.style = "";
   if (device.known) {
-    page.className = `setup ${device.mode}`;
+    const {profile} = device;
+    page.className = "setup tint";
+    page.style = tint(profile);
     const end = device.next && new Date(device.next.at * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
-    page.innerHTML = `<h1>${SAYS[device.mode]}</h1><p>${WHAT[device.mode]}</p>
-      ${end ? `<p>Until ${end}, then ${SAYS[device.next.mode]}.</p>` : ""}<p>${esc(device.name)}</p>`;
+    page.innerHTML = `${art(profile)}<h1>${esc(profile.name)}</h1><p>${esc(profile.says)}</p>
+      ${end ? `<p>Until ${end}, then ${esc(device.next.name)}.</p>` : ""}<p>${esc(device.name)}</p>`;
   } else if (sent) {
     page.innerHTML = "<h1>Got it</h1><p>Now finish on the parent's phone. This page changes when it is done.</p>";
   } else {

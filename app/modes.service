@@ -1,11 +1,11 @@
-# Copy to /etc/systemd/system/. Settings are in /etc/modes.env (README.md).
+# install.sh puts this in /etc/systemd/system/. Settings are in /etc/modes.env.
 [Unit]
-Description=Modes: switch devices between study, kid and no filter in AdGuard Home
+Description=Modes: put each device on a profile in AdGuard Home
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/python3 -B /opt/parental-controls/app/server.py
+ExecStart=/usr/bin/python3 -B @REPO@/app/server.py
 EnvironmentFile=/etc/modes.env
 DynamicUser=yes
 StateDirectory=modes

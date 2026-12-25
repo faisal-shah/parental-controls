@@ -9,8 +9,8 @@ It is built from parts that each do one job:
 |---|---|---|
 | [AdGuard Home](https://github.com/AdguardTeam/AdGuardHome) | Answers every name lookup, or blocks it. All filtering happens here | Settings below |
 | Cloudflare for Families | The DNS service AdGuard asks. Blocks malware and adult sites again | Settings below |
-| Modes, a small web app | Puts each device in a mode, by hand, by timer or by schedule | `app/` |
-| Study list | The only sites that open in study mode | `whitelist/` |
+| Profiles | Say what a device may open: Study, Kid and No filter here, or your own | `profiles.json`, `sites/` |
+| Modes, a small web app | Puts each device on a profile, by hand, by timer or by schedule, and gives AdGuard the rules | `app/` |
 | OpenWrt router | Sends all DNS to AdGuard and lets it see which device asks | `router/` |
 | Browser policies | Close the ways around it inside Chrome and Firefox | `browsers/` |
 | Lab | Tests all of it without touching the real network | `lab/` |
@@ -31,12 +31,13 @@ flowchart LR
     D -->|every DNS lookup| R
     R -->|"port 53, with the device's own address"| A
     R -->|"which MAC has which IP, every minute"| M
-    M -->|"API: this device is in this mode"| A
+    G["profiles.json, sites/"] --> M
+    M -->|"API: the profiles' rules, and which device is on which"| A
     A -->|what it lets through| C["Cloudflare for Families<br/>1.1.1.3"]
 ```
 
 The app is not in the path of any traffic. If it stops, AdGuard keeps filtering
-with the last modes. If AdGuard stops, nothing resolves: the children's network
+with the last settings. If AdGuard stops, nothing resolves: the children's network
 has no other DNS.
 
 ## What it assumes
@@ -48,34 +49,48 @@ has no other DNS.
   NAT rules are not needed; this has not been tested.
 - AdGuard's administrator login is for parents. The app holds it, because
   AdGuard has no lesser one.
-- A mode belongs to a device. People who share a device share its mode.
+- A profile belongs to a device. People who share a device share it.
 - The children do not administer the router, the server or their computers.
+
+## What is yours and what is the repo's
+
+The repo holds nothing about a particular network, so an update is a `git pull`.
+
+| On your own machines only | Holds |
+|---|---|
+| `/etc/modes.env` | AdGuard's address and login, the router's address, the children's network, the app's password |
+| `/var/lib/modes/` | Your devices, their profiles and schedules. The app writes it |
+| `PROFILES=` in `/etc/modes.env` | Optional: a `profiles.json` of your own, elsewhere |
+| AdGuard and the router | Their settings, from the steps below |
 
 ## What happens to a lookup
 
 ```mermaid
 flowchart TD
     Q["A device looks up a name"] --> C{"Which AdGuard client<br/>has this address?"}
-    C -->|a device that is set up| M{Its mode}
+    C -->|a device that is set up| M{Its profile}
     C -->|no device| E["'Everything else'"] --> M
-    M -->|Study| S{"On the study list?"}
+    M -->|only some sites| S{"On its list?"}
     S -->|no| B[Blocked]
     S -->|yes| H
-    M -->|Kid| H{"On a block list, a blocked<br/>service, adult or malware?"}
+    M -->|house rules| H{"On a block list, a blocked<br/>service, adult or malware?"}
     H -->|yes| B
     H -->|no| F["Safe search names answered<br/>with their safe address"]
-    M -->|No filter| U
+    M -->|no filter| U
     F --> U{"Cloudflare: malware<br/>or adult site?"}
     U -->|yes| B
     U -->|no| O[Opens]
 ```
 
-| Mode | What opens |
+The profiles in this repo:
+
+| Profile | What opens |
 |---|---|
-| Study | Only the sites in `whitelist/`. AdGuard's lists still apply inside them. The default for devices nobody has set up |
+| Study | Only the sites in `sites/`. AdGuard's lists still apply inside them. The default for devices nobody has set up |
 | Kid | Everything except what AdGuard blocks for the whole house |
 | No filter | Everything. AdGuard blocks nothing; Cloudflare still does |
 
+To change them or write others, see [docs/profiles.md](docs/profiles.md).
 Schedules and timers are described in [app/README.md](app/README.md), the design
 and its alternatives in [docs/modes.md](docs/modes.md).
 
@@ -106,12 +121,12 @@ In this order. Each step works on its own, and a later one can be left out.
 | Rate limit | Settings > DNS settings | `1000`. The default, 20 a second, counts a whole /24 network, and one page can need more |
 | Safe search, parental control, safe browsing | Settings > General settings | On |
 | Block lists | Filters > DNS blocklists | AdGuard DNS filter, and any others |
-| Blocked services | Filters > Blocked services | iCloud Private Relay, which would take Safari's lookups past AdGuard on Apple devices; others as wanted. Applies to Study and Kid |
-| Study rule | Filters > Custom filtering rules | The lines of `whitelist/study-mode-rule.txt`. They touch only devices in Study |
-| Setup page | Filters > Custom filtering rules | <code>&#124;&#124;setup.home.arpa^$dnsrewrite=NOERROR;A;APP_IP</code> |
+| Blocked services | Filters > Blocked services | iCloud Private Relay, which would take Safari's lookups past AdGuard on Apple devices; others as wanted. Applies to every profile that does not say otherwise |
+
+The rules for the profiles are not among these: the app writes them.
 
 Cloudflare is the second filter because it is independent: another company's
-lists, applied in every mode. To check it, look up `nudity.testcategory.com`; it
+lists, applied in every profile. To check it, look up `nudity.testcategory.com`; it
 answers `0.0.0.0`.
 
 Safe search covers Google, Bing, DuckDuckGo, Ecosia, Pixabay, Yandex and
@@ -121,12 +136,18 @@ restriction; Strict hides more, and both hide comments.
 
 There is no hosts file here. One can also force safe search, by pointing
 Google's names at Google's safe search address, but it covers one computer, only
-the names written in it, and cannot follow a mode. AdGuard does the same for
+the names written in it, and cannot follow a profile. AdGuard does the same for
 every device.
 
 ### 2. The app
 
-[app/README.md](app/README.md). Until step 3 it cannot tell devices apart.
+```sh
+git clone https://github.com/faisal-shah/parental-controls /opt/parental-controls
+/opt/parental-controls/app/install.sh    # creates /etc/modes.env; fill it in, then run again
+```
+
+[app/README.md](app/README.md) has the details. Update with `git pull`, then
+`app/install.sh`. Until step 3 the app cannot tell devices apart.
 
 ### 3. The router
 
@@ -175,8 +196,9 @@ to install.
 | Changed | Run |
 |---|---|
 | `app/` | `lab/app_test.py --shots DIR` |
+| `profiles.json` | `app/server.py check` |
 | `router/`, or how the app talks to the router | `lab/devices.py IMAGE` |
 | `browsers/*.json` | `browsers/build-mac.py` |
-| `whitelist/` | `lab/study.py`, then `lab/run.py SITE` |
-| The rule's form | `lab/rule_forms.py`, `lab/profiles.py` |
+| `sites/` | `app/server.py check`, `lab/run.py SITE` |
+| The rule's form, in `app/profiles.py` | `lab/rule_forms.py`, `lab/app_test.py` |
 | The lab's isolation | `lab/leaktest.py` |

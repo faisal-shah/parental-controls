@@ -32,16 +32,14 @@ from pathlib import Path
 import bcrypt
 
 import agh
-from profiles import RULES
 from vmnet import VM, Hub
 
 ADGUARD, APP, ROUTER = "192.168.10.2", "192.168.10.3", "192.168.10.4"
 CHILDREN = "192.168.20.0/24"
 LAB = Path(__file__).resolve().parent
 ROUTER_FILES = LAB.parent / "router"
-APP_FILES = LAB.parent / "app"
 PYTHON = "cpython-3.11-linux-x86_64-musl"  # OpenWrt's C library, and Debian 12's Python version
-PASSWORD = "a password for the lab"
+PASSWORD = "a-password-for-the-lab"
 OPEN = "11.22.33.44"  # what the pretend internet answers for every name
 MACS = {"tablet": "02:00:00:00:02:01", "laptop": "02:00:00:00:02:02"}
 SETUP_NAME = "setup.home.arpa"
@@ -104,7 +102,8 @@ def python_archive() -> bytes:
 def app_archive() -> bytes:
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w:gz") as tar:
-        tar.add(APP_FILES, "app", filter=lambda i: None if "__pycache__" in i.name else i)
+        for name in ("app", "sites", "profiles.json"):
+            tar.add(LAB.parent / name, name, filter=lambda i: None if "__pycache__" in i.name else i)
     return out.getvalue()
 
 
@@ -118,17 +117,15 @@ class Net:
         self.send_list = (ROUTER_FILES / "crontab").read_text().replace("APP_IP", APP).strip()
 
         conf = agh.config(3000, 53, bcrypt.hashpw(b"lab", bcrypt.gensalt(4)).decode(),
-                          ["127.0.0.1:5355"], Path("/root/list.txt"))
+                          ["127.0.0.1:5355"], None)
         conf["http"]["address"] = "127.0.0.1:3000"
         conf["dns"]["bind_hosts"] = ["0.0.0.0"]
         conf["filters"] = conf["filters"][1:]
         # These two ask servers on the internet.
         conf["filtering"] |= {"parental_enabled": False, "safebrowsing_enabled": False}
         conf["filtering"]["blocked_services"] = {"schedule": {"time_zone": "UTC"}, "ids": ["tiktok"]}
-        rules = RULES + f"||{SETUP_NAME}^$dnsrewrite=NOERROR;A;{APP}\n"
         prox = {"/tmp/agh/AdGuardHome": agh.install()[0].read_bytes(),
-                "/tmp/agh/AdGuardHome.yaml": json.dumps(conf), "/root/list.txt": rules,
-                f"/tmp/agh/data/filters/{agh.WHITELIST_ID}.txt": rules,
+                "/tmp/agh/AdGuardHome.yaml": json.dumps(conf), 
                 "/root/fetch": FETCH, "/root/api.py": API, "/srv/cgi-bin/address": ADDRESS_PAGE,
                 "/root/python.tgz": python_archive(), "/root/app.tgz": app_archive()}
 
@@ -184,10 +181,8 @@ class Net:
         return json.loads(out) if out.startswith(("{", "[")) else None
 
     def start_app(self) -> None:
-        hashed = subprocess.run([sys.executable, "-B", "-c", "import server, sys; print(server.hash_password(sys.argv[1]))",
-                                 PASSWORD], cwd=APP_FILES, capture_output=True, text=True, check=True).stdout.strip()
         env = {"ADGUARD_URL": "http://127.0.0.1:3000", "ADGUARD_USER": "lab", "ADGUARD_PASSWORD": "lab",
-               "ROUTER_IP": ROUTER, "CHILDREN_NET": CHILDREN, "MODES_PASSWORD_HASH": hashed,
+               "ROUTER_IP": ROUTER, "CHILDREN_NET": CHILDREN, "MODES_PASSWORD": PASSWORD,
                "MODES_LISTEN": APP, "STATE_DIRECTORY": "/tmp"}
         self.prox.run("cd /tmp && tar xzf /root/python.tgz && tar xzf /root/app.tgz && rm /root/*.tgz")
         self.prox.run(" ".join(f"export {k}={v};" for k, v in env.items())
@@ -330,19 +325,19 @@ def run(net: Net) -> None:
 
     def expect(modes: dict[str, str]) -> None:
         want = {"study": ("open", "blocked", "blocked"), "kid": ("open", "open", "blocked"),
-                "off": ("open", "open", "open")}
+                "no-filter": ("open", "open", "open")}
         for device, mode in modes.items():
             got = tuple(net.lookup(device, n) for n in ("www.khanacademy.org", "games.example", "tiktok.com"))
-            check(f"{device} in {mode}: Khan Academy, a game, TikTok", got == want[mode], ", ".join(got))
+            check(f"{device} on {mode}: Khan Academy, a game, TikTok", got == want[mode], ", ".join(got))
 
-    for modes in ({"tablet": "study", "laptop": "off"}, {"tablet": "kid", "laptop": "study"},
-                  {"tablet": "off", "laptop": "kid"}):
+    for modes in ({"tablet": "study", "laptop": "no-filter"}, {"tablet": "kid", "laptop": "study"},
+                  {"tablet": "no-filter", "laptop": "kid"}):
         net.api("/api/modes", {"changes": [{"mac": MACS[d], "mode": m} for d, m in modes.items()]})
         expect(modes)
     own = laptop.run(f"uclient-fetch -q -T 5 -O - http://{SETUP_NAME}/api/device")
-    check("the laptop's own page shows its mode", '"mode": "kid"' in own, own)
+    check("the laptop's own page shows its mode", '"id": "kid"' in own, own)
 
-    print("\n7. A device changes its address, then its MAC (tablet is on off)")
+    print("\n7. A device changes its address, then its MAC (tablet has no filter)")
     tablet = net.devices["tablet"]
     old = net.ip("tablet")
     tablet.run("uci set network.lan.proto=static; uci set network.lan.ipaddr=192.168.20.60; "

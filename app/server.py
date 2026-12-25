@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Modes: switch each device between study, kid and no filter ("off") in
-AdGuard Home.
+"""Modes: put each device on a profile in AdGuard Home.
 
 Runs next to AdGuard Home, outside the children's router. AdGuard does the
-filtering; this program keeps one AdGuard client per device, with the mode's tag
-and settings and the device's current addresses. If it stops, AdGuard keeps the
-last modes.
+filtering; this program gives it the rules of each profile, and one client per
+device with the profile's settings and the device's current addresses. If it
+stops, AdGuard keeps the last ones. A device's "mode" is the id of the profile
+it is on.
 
-    server.py                 run; settings come from the environment (README.md)
-    server.py hash-password   turn a password into the MODES_PASSWORD_HASH value
+    server.py          run; settings come from the environment (README.md)
+    server.py check    read profiles.json and say what is in it
 
 Needs Python 3.11 or later and nothing else.
 """
@@ -18,7 +18,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import copy
-import getpass
 import hashlib
 import hmac
 import ipaddress
@@ -26,6 +25,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -37,30 +37,25 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-STATIC = Path(__file__).resolve().parent / "static"
-FILES = {
-    "/": ("index.html", "text/html; charset=utf-8"),
-    "/setup": ("setup.html", "text/html; charset=utf-8"),
-    "/app.css": ("app.css", "text/css; charset=utf-8"),
-    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/setup.js": ("setup.js", "text/javascript; charset=utf-8"),
-    "/nunito.woff2": ("nunito.woff2", "font/woff2"),
-    "/icon.png": ("icon.png", "image/png"),
-    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
-}
+import profiles
 
-# A mode is AdGuard's client tag, which the study rule looks for, plus settings.
-MODES = {
-    "study": {"tags": ["user_child"], "use_global_settings": True, "filtering_enabled": True},
-    "kid": {"tags": ["user_regular"], "use_global_settings": True, "filtering_enabled": True},
-    "off": {"tags": ["user_admin"], "use_global_settings": False, "filtering_enabled": False},
-}
-DEFAULT = "study"
+STATIC = Path(__file__).resolve().parent / "static"
+KINDS = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png",
+         ".woff2": "font/woff2", ".webmanifest": "application/manifest+json"}
+# Read once: an update on disk must not reach the pages before the program restarts.
+FILES = {f"/{path.relative_to(STATIC)}": (path.read_bytes(), KINDS[path.suffix])
+         for path in sorted(STATIC.rglob("*")) if path.suffix in KINDS}
+FILES |= {"/": FILES["/index.html"], "/setup": FILES["/setup.html"]}
+VERSION = hashlib.sha256(b"".join(data for data, _ in FILES.values())).hexdigest()[:12]
+
 OTHERS = "others"  # stands in for a MAC address: every device nobody has set up
 OTHERS_NAME = "Everything else"
-# A client no device has, to ask AdGuard what study mode blocks. From the
-# addresses reserved for documentation.
-PROBE_NAME, PROBE_IP = "Study mode check", "192.0.2.1"
+# AdGuard has a fixed set of client tags. The app gives one to each profile that
+# has rules of its own, these first.
+FIRST_TAGS = ("user_child", "user_regular", "user_admin")
+RULES_START = "! Modes app: start. It rewrites these lines from profiles.json."
+RULES_END = "! Modes app: end."
 UPSTREAMS = {  # DNS services that block things themselves, in every mode
     "Cloudflare for Families": ("malware and adult sites", {
         "1.1.1.3", "1.0.0.3", "2606:4700:4700::1113", "2606:4700:4700::1003"}),
@@ -89,40 +84,34 @@ class Config:
     adguard_password: str
     router: ipaddress.IPv4Address
     children_net: ipaddress.IPv4Network
-    password_hash: str
+    password: str
     state_file: Path
     listen: str
     port: int
     setup_host: str
-    study_sites: Path
+    profiles_file: Path
 
     @classmethod
     def from_env(cls) -> Config:
         env = os.environ
         needed = ("ADGUARD_URL", "ADGUARD_USER", "ADGUARD_PASSWORD", "ROUTER_IP",
-                  "CHILDREN_NET", "MODES_PASSWORD_HASH")
+                  "CHILDREN_NET", "MODES_PASSWORD")
         missing = [name for name in needed if not env.get(name)]
         if missing:
             raise SystemExit(f"set {', '.join(missing)} in the environment")
-        if not re.fullmatch(r"[0-9a-f]{32}:[0-9a-f]{64}", env["MODES_PASSWORD_HASH"]):
-            raise SystemExit("MODES_PASSWORD_HASH must come from: server.py hash-password")
+        if len(env["MODES_PASSWORD"]) < 8:
+            raise SystemExit("MODES_PASSWORD needs at least 8 characters")
         try:
             return cls(
                 env["ADGUARD_URL"].rstrip("/"), env["ADGUARD_USER"], env["ADGUARD_PASSWORD"],
                 ipaddress.IPv4Address(env["ROUTER_IP"]), ipaddress.IPv4Network(env["CHILDREN_NET"]),
-                env["MODES_PASSWORD_HASH"],
+                env["MODES_PASSWORD"],
                 Path(env.get("STATE_DIRECTORY", ".")) / "modes.json",
                 env.get("MODES_LISTEN", "0.0.0.0"), int(env.get("MODES_PORT", "80")),
                 env.get("SETUP_HOST", "setup.home.arpa"),
-                Path(env.get("STUDY_SITES", STATIC.parent.parent / "whitelist" / "study-mode.json")))
+                Path(env.get("PROFILES") or profiles.FILE))
         except ValueError as exc:
             raise SystemExit(f"bad setting: {exc}") from exc
-
-
-def hash_password(password: str, salt: bytes | None = None) -> str:
-    salt = salt or secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
-    return f"{salt.hex()}:{digest.hex()}"
 
 
 def new_entry(mac: str, name: str, mode: str) -> dict:
@@ -193,6 +182,12 @@ class AdGuard:
             raise UserError("AdGuard is not answering", HTTPStatus.BAD_GATEWAY) from exc
         return json.loads(data) if data[:1] in (b"{", b"[") else None
 
+    def house(self) -> dict:
+        """The global settings that a profile can follow or not."""
+        return {"adult": self.call("parental/status")["enabled"],
+                "malware": self.call("safebrowsing/status")["enabled"],
+                "safe_search": self.call("safesearch/status")}
+
 
 def clean_name(value: object) -> str:
     name = " ".join(str(value or "").split())
@@ -204,17 +199,33 @@ def clean_name(value: object) -> str:
 class Modes:
     """The devices and their modes, and what AdGuard is told."""
 
-    def __init__(self, config: Config, adguard: AdGuard):
+    def __init__(self, config: Config, adguard: AdGuard, catalog: profiles.Profiles):
         self.config, self.adguard = config, adguard
+        self.profiles, self.default = catalog.by_id, catalog.default
+        self.services: dict[str, dict] | None = None  # AdGuard's, by id; asked for once
         self.lock = threading.RLock()
         self.pairing: dict | None = None
         self.problems: dict[str, str] = {}
         self.failed_logins: dict[str, list[float]] = {}
-        self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, DEFAULT), "schedules_on": True, "schedule": [],
-                      "managed": [], "sessions": {},
+        self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
+                      "schedule": [], "managed": [], "tags": {}, "rules": [], "sessions": {},
                       "hosts": {}, "hosts_at": 0}
         if config.state_file.exists():
             self.state.update(json.loads(config.state_file.read_text()))
+            self.leave_missing_profiles()
+
+    def leave_missing_profiles(self) -> None:
+        """Put the default where a profile is named that profiles.json no longer has."""
+        def known(mode: str | None) -> str | None:
+            return mode if mode is None or mode in self.profiles else self.default
+
+        for entry in self.entries():
+            if entry["mode"] not in self.profiles:
+                print(f"{entry['name']}: there is no profile {entry['mode']!r} any more, now on "
+                      f"{self.default!r}", file=sys.stderr, flush=True)
+            entry.update({k: known(entry[k]) for k in ("mode", "then", "resume")})
+        for owner in (*self.entries(), self.state):
+            owner["schedule"] = tidy([{**c, "mode": known(c["mode"])} for c in owner["schedule"]])
 
     # Storage
 
@@ -276,32 +287,102 @@ class Modes:
 
     # AdGuard
 
+    def client(self, name: str, mode: str, ids: list[str], house: dict | None) -> dict:
+        """The AdGuard client for a device. `house` is needed only for a profile
+        that changes some of the global settings and follows the rest."""
+        p = self.profiles[mode]
+        data = {"name": name, "ids": sorted(ids), "upstreams": [],
+                "tags": [self.state["tags"][mode]] if p.has_rules else [],
+                "use_global_settings": p.follows, "filtering_enabled": p.lists,
+                "use_global_blocked_services": p.services, "blocked_services": []}
+        if not p.follows:
+            now = self.settings(p, house)
+            data |= {"parental_enabled": now["adult"], "safebrowsing_enabled": now["malware"],
+                     "safe_search": now["safe_search"]}
+        return data
+
     @staticmethod
-    def client(name: str, mode: str, ids: list[str]) -> dict:
-        off = mode == "off"
-        return {"name": name, "ids": sorted(ids), "upstreams": [],
-                "use_global_blocked_services": not off, "blocked_services": [],
-                "parental_enabled": not off, "safebrowsing_enabled": not off,
-                "safe_search": {"enabled": not off}, **MODES[mode]}
+    def settings(p: profiles.Profile, house: dict | None) -> dict:
+        """What applies under a profile, in the form of AdGuard.house()."""
+        def pick(own: bool | None, name: str) -> bool:
+            return house[name] if own is None else own
+
+        if p.safe_search is None:
+            search = house["safe_search"]
+        elif p.safe_search:
+            engines = {k: v for k, v in house["safe_search"].items() if k != "enabled"}
+            search = {**(engines if any(engines.values()) else dict.fromkeys(engines, True)), "enabled": True}
+        else:
+            search = {"enabled": False}
+        return {"adult": pick(p.adult, "adult"), "malware": pick(p.malware, "malware"), "safe_search": search}
 
     def wanted(self) -> dict[str, dict]:
         now = self.addresses()
-        clients = {
-            OTHERS_NAME: self.client(OTHERS_NAME, self.state["others"]["mode"],
-                                     [str(self.config.children_net), str(self.config.router)]),
-            PROBE_NAME: self.client(PROBE_NAME, "study", [PROBE_IP])}
+        partly = any(not p.follows and (None in (p.adult, p.malware, p.safe_search) or p.safe_search)
+                     for p in self.profiles.values())
+        house = self.adguard.house() if partly else None
+        clients = {OTHERS_NAME: self.client(OTHERS_NAME, self.state["others"]["mode"], [
+            str(self.config.children_net), str(self.config.router)], house)}
         for d in self.state["devices"]:
-            clients[d["name"]] = self.client(d["name"], d["mode"], [d["mac"], *now.get(d["mac"], [])])
+            clients[d["name"]] = self.client(d["name"], d["mode"], [d["mac"], *now.get(d["mac"], [])], house)
         return clients
 
+    def own_address(self) -> str:
+        """The address this app answers on, as the children's router reaches it."""
+        if not ipaddress.ip_address(self.config.listen).is_unspecified:
+            return self.config.listen
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect((str(self.config.router), 9))  # sends nothing; picks the way there
+            return s.getsockname()[0]
+
+    def give_tags(self, supported: list[str]) -> None:
+        """A tag for each profile with rules. A profile keeps the one it has."""
+        need = [p.id for p in self.profiles.values() if p.has_rules]
+        tags = {k: v for k, v in self.state["tags"].items() if k in need and v in supported}
+        free = [t for t in (*FIRST_TAGS, *sorted(supported)) if t not in tags.values()]
+        for profile in need:
+            if profile not in tags:
+                if not free:
+                    raise UserError(f"AdGuard has tags for only {len(supported)} profiles with rules")
+                tags[profile] = free[0]
+                free = [t for t in free if t != free[0]]
+        self.state["tags"] = tags
+
+    def known_services(self) -> dict[str, dict]:
+        if self.services is None:
+            self.services = {s["id"]: s for s in self.adguard.call("blocked_services/all")["blocked_services"]}
+        return self.services
+
+    def write_rules(self) -> None:
+        """Keep the setup page's name and the profiles' rules in AdGuard's custom
+        rules, between two comment lines, and leave every other rule there alone."""
+        services = ({k: s["rules"] for k, s in self.known_services().items()}
+                    if any(p.block_services for p in self.profiles.values()) else {})
+        ours = [f"||{self.config.setup_host}^$dnsrewrite=NOERROR;A;{self.own_address()}"]
+        ours += [rule for p in self.profiles.values() if p.has_rules
+                 for rule in p.rules(self.state["tags"][p.id], services)]
+        have = self.adguard.call("filtering/status")["user_rules"] or []
+        start = have.index(RULES_START) if RULES_START in have else len(have)
+        end = have.index(RULES_END, start) + 1 if RULES_END in have[start:] else start
+        # A line of ours outside the block is left from an edit in AdGuard's page.
+        strays = {*self.state["rules"], RULES_START, RULES_END}
+        before, after = ([r for r in part if r not in strays] for part in (have[:start], have[end:]))
+        want = [*before, RULES_START, *ours, RULES_END, *after]
+        if want != have:
+            self.adguard.call("filtering/set_rules", {"rules": want})
+        self.state["rules"] = ours
+
     def sync(self) -> None:
-        """Make AdGuard's clients match. Leaves clients it did not create alone."""
+        """Make AdGuard's rules and clients match. Leaves what it did not create alone."""
         with self.lock:
+            answer = self.adguard.call("clients")
+            self.give_tags(answer["supported_tags"])
+            self.write_rules()
             wanted = self.wanted()
-            existing = {c["name"]: c for c in (self.adguard.call("clients") or {}).get("clients") or []}
+            existing = {c["name"]: c for c in answer["clients"] or []}
             managed = set(self.state["managed"])
             for name in wanted.keys() & existing.keys() - managed:
-                if name not in (OTHERS_NAME, PROBE_NAME):
+                if name != OTHERS_NAME:
                     raise UserError(f"AdGuard already has a client called {name}. "
                                     "Use another name, or remove it in AdGuard.")
             for name in managed & existing.keys() - wanted.keys():
@@ -309,10 +390,11 @@ class Modes:
 
             def same(name: str) -> bool:
                 have, want = existing[name], wanted[name]
-                keys = ("tags", "use_global_settings", "use_global_blocked_services",
-                        "filtering_enabled")
                 return (sorted(i.lower() for i in have["ids"]) == want["ids"]
-                        and all(have.get(k) == want[k] for k in keys))
+                        and (have["tags"] or []) == want["tags"]
+                        and (want["use_global_blocked_services"] or not have["blocked_services"])
+                        and all(have[k] == v for k, v in want.items() if type(v) is bool)
+                        and all(have["safe_search"].get(k) == v for k, v in want.get("safe_search", {}).items()))
 
             changed = [n for n in wanted if n in existing and not same(n)]
             # An address may move from one device to another, and AdGuard refuses
@@ -328,45 +410,46 @@ class Modes:
                 self.adguard.call("clients/add", wanted[name])
             self.state["managed"] = sorted(wanted)
 
-    def study_rule(self) -> str:
-        """The rule AdGuard applies to an unlisted site in study mode, or nothing."""
-        query = urllib.parse.urlencode({"name": "not-on-the-study-list.example",
-                                        "client": PROBE_IP})
-        answer = self.adguard.call(f"filtering/check_host?{query}") or {}
-        if not str(answer.get("reason", "")).startswith("Filtered"):
-            return ""
-        return next((r["text"] for r in answer.get("rules") or []), "")
-
     def explain(self) -> dict:
-        """What each mode does now, from AdGuard's settings."""
+        """What each profile does now: its own settings, and AdGuard's where it
+        follows them."""
         call = self.adguard.call
-        lists, services, search = (call(p) for p in ("filtering/status", "blocked_services/get", "safesearch/status"))
-        names = {s["id"]: s["name"] for s in call("blocked_services/all")["blocked_services"]}
+        lists, services, house = call("filtering/status"), call("blocked_services/get"), self.adguard.house()
         upstream = call("dns_info")["upstream_dns"]
         known = next(((name, blocks) for name, (blocks, servers) in UPSTREAMS.items()
                       if upstream and set(upstream) <= servers), None)
-        found = re.search(r"denyallow=([^,]+)", self.study_rule())
-        live = set(found[1].split("|")) if found else set()
+        ours = {*self.state["rules"], RULES_START, RULES_END}
 
-        def opens(domain: str) -> bool:
-            labels = domain.split(".")
-            return any(".".join(labels[i:]) in live for i in range(len(labels)))
+        def named(ids: list[str]) -> list[str]:
+            return sorted((self.known_services().get(i, {}).get("name", i) for i in ids), key=str.casefold)
 
-        sites = [{"name": site["name"], "domains": [d for d in site["domains"] if opens(d)],
-                  "missing": [d for d in site["domains"] if not opens(d)]}
-                 for site in json.loads(self.config.study_sites.read_text())]
-        named = {d for site in sites for d in site["domains"]}
+        def effect(p: profiles.Profile) -> dict:
+            now = self.settings(p, house)
+            search = now["safe_search"]
+            return {**p.look(), "lists": p.lists, "services": p.services, "adult": now["adult"], "malware": now["malware"],
+                    "only": None if p.only is None else [{"name": s.name, "domains": s.domains} for s in p.only],
+                    "block_sites": p.block_sites, "block_services": named(p.block_services),
+                    "safe_search": [k for k, on in search.items() if on and k != "enabled"] if search["enabled"] else []}
+
         return {
-            "default": self.state["others"]["mode"], "sites": sites, "other": sorted(live - named), "study_works": bool(live),
+            "default": self.state["others"]["mode"], "profiles": [effect(p) for p in self.profiles.values()],
             "lists": [{"name": f["name"], "rules": f["rules_count"]} for f in lists["filters"] or []
                       if f["enabled"] and lists["enabled"]],
-            "own_rules": len([r for r in lists["user_rules"] or [] if r and "ctag=user_child" not in r
+            "own_rules": len([r for r in lists["user_rules"] or [] if r and r not in ours
                               and not r.startswith(("!", "#"))]),
-            "services": sorted((names.get(i, i) for i in services["ids"] or []), key=str.casefold),
-            "services_pause": len(services["schedule"]) > 1,
-            "adult": call("parental/status")["enabled"], "malware": call("safebrowsing/status")["enabled"],
-            "safe_search": [k for k, on in search.items() if on and k != "enabled"] if search["enabled"] else [],
+            "services": named(services["ids"] or []), "services_pause": len(services["schedule"]) > 1,
             "upstream": {"name": known[0] if known else ", ".join(upstream), "blocks": known and known[1]}}
+
+    def adguard_problems(self) -> dict[str, str]:
+        """Reasons why AdGuard would not do what the profiles say."""
+        problems = {}
+        if not self.adguard.call("status")["protection_enabled"]:
+            problems["protection"] = "AdGuard's protection is switched off, so it blocks nothing"
+        elif not self.adguard.call("filtering/status")["enabled"]:
+            problems["filtering"] = "AdGuard's filtering is switched off, so no list and no profile's own rule works"
+        if unknown := {s for p in self.profiles.values() for s in p.block_services} - (self.services or {}).keys():
+            problems["services"] = f"AdGuard knows no service called {', '.join(sorted(unknown))}, so no profile blocks it"
+        return problems
 
     # The clock
 
@@ -412,17 +495,17 @@ class Modes:
             try:
                 self.sync()
                 self.save()
-                if not self.study_rule():
-                    problems["rule"] = ("Study mode is not blocking anything: "
-                                        "AdGuard does not have the study list")
+                problems |= self.adguard_problems()
             except UserError as exc:
-                problems["adguard"] = f"{exc}. The last modes stay in place."
+                problems["adguard"] = f"{exc}. AdGuard keeps the last profiles."
             age = now - self.state["hosts_at"]
             if not self.state["hosts_at"]:
                 problems["router"] = "The router has not sent its device list yet"
             elif age > LIST_LATE_SECONDS:
                 problems["router"] = (f"The router last sent its device list {int(age // 60)} minutes "
                                       "ago. A device that changes address counts as not set up.")
+            for text in problems.keys() - self.problems.keys():
+                print(problems[text], file=sys.stderr, flush=True)
             self.problems = problems
 
     def run_clock(self) -> None:
@@ -469,7 +552,7 @@ class Modes:
             for item in changes:
                 device = self.known_device(item.get("mac"))
                 mode, then = item.get("mode"), item.get("then")
-                if mode not in MODES or then not in (None, *MODES):
+                if mode not in self.profiles or then not in (None, *self.profiles):
                     raise UserError("unknown mode")
                 until = None
                 if item.get("minutes") is not None:
@@ -479,7 +562,8 @@ class Modes:
                 if until is not None and not time.time() < until < time.time() + 7 * 86400:
                     raise UserError("The end time must be within the next 7 days")
                 if until is not None and then is None:
-                    then = device["mode"] if device["mode"] != mode else DEFAULT
+                    then = device["mode"] if device["mode"] != mode else next(
+                        i for i in (self.default, *self.profiles) if i != mode)
                 device.update(mode=mode, until=until and int(until), then=until and then,
                               since=int(time.time()))
 
@@ -489,7 +573,7 @@ class Modes:
         changes = data["changes"]
         times = [c["at"] for c in changes]
         if (len(set(times)) != len(times) or any(type(t) is not int or not 0 <= t < 1440 for t in times)
-                or any(c["mode"] not in (None, *MODES) for c in changes)):
+                or any(c["mode"] not in (None, *self.profiles) for c in changes)):
             raise UserError("Each change needs a time of its own and a mode")
         clean = tidy(sorted(({"at": c["at"], "mode": c["mode"]} for c in changes), key=lambda c: c["at"]))
         with self.change():
@@ -520,13 +604,13 @@ class Modes:
         with self.change():
             device, name = self.device(mac), clean_name(data.get("name"))
             taken = {d["name"].casefold() for d in self.state["devices"] if d is not device}
-            if name.casefold() in taken | {OTHERS_NAME.casefold(), PROBE_NAME.casefold()}:
+            if name.casefold() in taken | {OTHERS_NAME.casefold()}:
                 raise UserError(f"There is already a device called {name}")
             if device:
                 device["name"] = name
             elif mac in self.state["hosts"]:
-                mode = data.get("mode", DEFAULT)
-                if mode not in MODES:
+                mode = data.get("mode", self.default)
+                if mode not in self.profiles:
                     raise UserError("unknown mode")
                 self.state["devices"].append(new_entry(mac, name, mode))
             else:
@@ -577,9 +661,8 @@ class Modes:
             recent = [t for t in self.failed_logins.get(ip, []) if t > now - 300]
             if len(recent) >= 8:
                 raise UserError("Too many tries. Wait five minutes.", HTTPStatus.TOO_MANY_REQUESTS)
-            self.failed_logins[ip] = [*recent, now]  # counted before the slow check
-        salt = bytes.fromhex(self.config.password_hash.split(":")[0])
-        if not hmac.compare_digest(hash_password(str(password), salt), self.config.password_hash):
+            self.failed_logins[ip] = [*recent, now]
+        if not hmac.compare_digest(str(password).encode(), self.config.password.encode()):
             raise UserError("That password is not right", HTTPStatus.UNAUTHORIZED)
         token = secrets.token_urlsafe(32)
         with self.lock:
@@ -615,21 +698,23 @@ class Modes:
             if pairing:
                 pairing = {k: pairing[k] for k in ("code", "ip", "mac", "ends")}
                 pairing["host_name"] = hosts.get(pairing["mac"], {}).get("name", "")
-            return {"devices": devices[:-1], "others": devices[-1], "schedules_on": self.state["schedules_on"],
+            return {"version": VERSION, "profiles": [p.look() for p in self.profiles.values()],
+                    "default": self.default, "devices": devices[:-1], "others": devices[-1], "schedules_on": self.state["schedules_on"],
                     "schedule": self.state["schedule"],
                     "clock": time.localtime().tm_hour * 60 + time.localtime().tm_min, "strangers": strangers,
                     "pairing": pairing, "problems": list(self.problems.values()),
                     "setup_host": self.config.setup_host}
 
     def device_view(self, ip: str) -> dict:
-        """What a device may see about itself: its name, mode and timer."""
+        """What a device may see about itself: its name, profile and timer."""
         with self.lock:
             mac = self.mac_of(ip)
             device = self.device(mac) if mac else None
             if not device:
                 return {"known": False}
-            return {"known": True, "name": device["name"], "mode": device["mode"],
-                    "next": self.next_change(device)}
+            after = self.next_change(device)
+            return {"known": True, "name": device["name"], "profile": self.profiles[device["mode"]].look(),
+                    "next": after and {"at": after["at"], "name": self.profiles[after["mode"]].name}}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -710,9 +795,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/" and host == self.modes.config.setup_host:
             path = "/setup"
         if path in FILES:
-            name, kind = FILES[path]
-            cache = "max-age=604800" if name.endswith((".woff2", ".png")) else "no-cache"
-            self.send(200, (STATIC / name).read_bytes(), kind, cache=cache)
+            data, kind = FILES[path]
+            self.send(200, data, kind, cache="max-age=604800" if kind in (KINDS[".woff2"], KINDS[".png"]) else "no-cache")
         elif path == "/api/device":
             self.reply(self.modes.device_view(self.client_address[0]))
         elif path == "/api/state":
@@ -767,19 +851,31 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(modes.view())
 
 
+def check(path: Path) -> int:
+    try:
+        catalog = profiles.Profiles.load(path)
+    except profiles.ProfileError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(f"{path}:")
+    for p in catalog.by_id.values():
+        opens = "everything opens" if p.only is None else ", ".join(s.name for s in p.only) or "nothing opens"
+        print(f"  {p.name}{' (default)' if p.id == catalog.default else ''}: {opens}")
+    return 0
+
+
 def main() -> int:
-    if sys.argv[1:] == ["hash-password"]:
-        password = getpass.getpass("Password for the app: ")
-        if len(password) < 8 or password != getpass.getpass("Again: "):
-            print("The two must match and have at least 8 characters", file=sys.stderr)
-            return 1
-        print(f"MODES_PASSWORD_HASH={hash_password(password)}")
-        return 0
+    if sys.argv[1:] == ["check"]:
+        return check(Path(os.environ.get("PROFILES") or profiles.FILE))
     if sys.argv[1:]:
         print(__doc__, file=sys.stderr)
         return 2
     config = Config.from_env()
-    Handler.modes = Modes(config, AdGuard(config))
+    try:
+        catalog = profiles.Profiles.load(config.profiles_file)
+    except profiles.ProfileError as exc:
+        raise SystemExit(str(exc)) from exc
+    Handler.modes = Modes(config, AdGuard(config), catalog)
     threading.Thread(target=Handler.modes.run_clock, daemon=True).start()
     server = ThreadingHTTPServer((config.listen, config.port), Handler)
     server.daemon_threads = True

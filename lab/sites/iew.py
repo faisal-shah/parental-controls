@@ -1,4 +1,4 @@
-"""IEW course streaming, signed in: the automated form of whitelist/iew/CHECKLIST.md.
+"""IEW course streaming, signed in: the automated form of sites/iew/CHECKLIST.md.
 
 The account comes from IEW_USER and IEW_PASS. Never put it in a file here.
 Each check signs in if the session is not, so --only works.

@@ -34,16 +34,14 @@ flowchart LR
 | `./leaktest.py` | Proves the isolation and that this computer's settings are unchanged |
 | `./rule_forms.py` | Compares whitelist rule forms against a fake upstream |
 | `./run.py khanacademy --open` | Runs the checklist with no whitelist |
-| `./run.py khanacademy --domains ../whitelist/khanacademy/domains.txt --repeat 5` | Runs it under a list |
+| `./run.py khanacademy --domains ../sites/khanacademy/domains.txt --repeat 5` | Runs it under a list |
 | `./run.py khanacademy --allow khanacademy.org,kastatic.org` | Same, list given inline |
-| `./crawl.py khanacademy --discover ../whitelist/khanacademy/pages.txt` | Chooses content pages |
-| `./crawl.py khanacademy --pages ../whitelist/khanacademy/pages.txt --domains ../whitelist/khanacademy/domains.txt --save out.json` | Visits them all |
+| `./crawl.py khanacademy --discover ../sites/khanacademy/pages.txt` | Chooses content pages |
+| `./crawl.py khanacademy --pages ../sites/khanacademy/pages.txt --domains ../sites/khanacademy/domains.txt --save out.json` | Visits them all |
 | `./scan_programming.py --save out.json` | Lists what Khan Academy's programming lessons load from outside |
 | `./resolve.py --domains FILE NAME...` | Shows what a list does to specific names |
 | `./youtube_probe.py --page URL --allow DOMAINS` | Tests whether an embedded YouTube video plays |
-| `./profiles.py` | Switches devices between study, kid and off modes on the test AdGuard |
-| `./app_test.py --shots DIR` | Runs the app against the test AdGuard: pairing, switching, timers, schedules, failures, and its pages in a browser |
-| `./study.py` | Builds the combined list, its rule, and the copy the app shows |
+| `./app_test.py --shots DIR` | Runs the app against the test AdGuard: pairing, switching, timers, schedules, failures, profiles it has never seen, and its pages in a browser. `HNW_AGH=VERSION:SHA256` with a fresh `HNW_STATE` tests another AdGuard |
 | `./devices.py IMAGE` | Runs the router settings, AdGuard and the app together on a network of virtual machines (`vmnet.py`); needs KVM and an [OpenWrt image](https://downloads.openwrt.org/releases/24.10.0/targets/x86/64/) |
 
 Exit status is 0 when everything passed.
@@ -58,7 +56,7 @@ URLs without query strings; check them for tokens in paths before keeping them.
 Write `sites/NAME.py` with:
 
 - `CHECKS`: dict of name to `check(session)`, returning a short description or
-  raising. Write `../whitelist/NAME/CHECKLIST.md` first and match it.
+  raising. Write `../sites/NAME/CHECKLIST.md` first and match it.
 - `discover(session)` returning page URLs, and `visit(session, url)`, for
   `crawl.py`.
 

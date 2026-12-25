@@ -5,7 +5,7 @@
 # ///
 """Ask the test AdGuard what a domain list does to specific names.
 
-    ./resolve.py --domains ../whitelist/khanacademy/domains.txt www.youtube.com support.khanacademy.org
+    ./resolve.py --domains ../sites/khanacademy/domains.txt www.youtube.com support.khanacademy.org
 
 Prints each name, whether it gets an address, and the CNAMEs on the way.
 """

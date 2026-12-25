@@ -31,6 +31,8 @@ STATE = Path(os.environ.get("HNW_STATE")
              or Path(os.environ["XDG_RUNTIME_DIR"]) / "hnw-lab")
 AGH_VERSION = "v0.107.79"
 AGH_SHA256 = "c48f4a43000665484c5ec28177de11a004759b620dae8f77b2aabefc9ef3687f"
+if "HNW_AGH" in os.environ:  # VERSION:SHA256, to test another one
+    AGH_VERSION, AGH_SHA256 = os.environ["HNW_AGH"].split(":")
 AGH_URL = (
     "https://github.com/AdguardTeam/AdGuardHome/releases/download/"
     f"{AGH_VERSION}/AdGuardHome_linux_amd64.tar.gz"

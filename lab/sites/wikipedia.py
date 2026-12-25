@@ -1,4 +1,4 @@
-"""Wikipedia, signed out: the automated form of whitelist/wikipedia/CHECKLIST.md."""
+"""Wikipedia, signed out: the automated form of sites/wikipedia/CHECKLIST.md."""
 
 from __future__ import annotations
 

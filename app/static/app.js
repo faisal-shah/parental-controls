@@ -2,31 +2,18 @@
 // The parent's page. Talks to server.py; the demo replaces window.modesApi.
 
 const $ = id => document.getElementById(id);
-const esc = text => String(text ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const NAMES = {study: "Study", kid: "Kid", off: "No filter"};
-const MODES = Object.keys(NAMES);
 const X = '<svg class="x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 const CLOCK = '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 8.5V13l3 2M9 2.5h6"/></svg>';
-// One picture per mode: a book, a kite, an open door.
-const ART = {
-  study: `<path fill="#0f4337" d="M22 74q38-16 68 2 30-18 68-2v74q-38-14-68 4-30-18-68-4z"/>
-    <path fill="#f4efdf" d="M28 62q34-14 62 4v76q-28-16-62-4z"/><path fill="#fffdf4" d="M152 62q-34-14-62 4v76q28-16 62-4z"/>
-    <path fill="#d9d0b4" d="M90 66q-9-6-18-8v78q9 2 18 6z"/>
-    <path fill="none" stroke="#17594a" stroke-width="5" stroke-linecap="round" d="M104 82q17-7 34-5M104 98q17-7 34-5M104 114q17-7 22-6"/>
-    <path fill="#ff8767" d="M44 56l16-3v36l-8-7-8 9z"/>`,
-  kid: `<path fill="#fff" d="M18 140q0-16 17-16 5-15 21-12 14-13 27 2 18-2 18 13 14 0 14 13z" opacity=".85"/>
-    <path fill="none" stroke="#2b2108" stroke-width="4" stroke-linecap="round" d="M96 108q-18 16-4 28t-10 26"/>
-    <path fill="#e8482f" d="M118 18l38 46-60 44-12-58z"/><path fill="#ff8767" d="M118 18l-22 90-12-58z"/>
-    <path fill="#17594a" d="M118 18l38 46-46-10z"/><path fill="none" stroke="#2b2108" stroke-width="3.5" d="M118 18L96 108M84 50l72 14"/>
-    <path fill="#17594a" d="M92 128l-15-3 6 13zM92 128l14-6 1 14z"/>`,
-  off: `<path fill="#d65a3c" d="M20 156h146v12H20z"/><path fill="#7a2a17" d="M62 24h76v132H62z"/>
-    <path fill="#ffe7a6" d="M70 32h60v124H70z"/><path fill="#ffc533" d="M70 156l60 0 34 12H40z"/>
-    <path fill="#fff8df" d="M70 32l-36 14v124l36-14z"/><path fill="#f0c9a8" d="M42 60l20-7v36l-20 7zM42 108l20-7v36l-20 7z"/>
-    <circle cx="63" cy="100" r="4" fill="#7a2a17"/>`,
-};
-const art = mode => `<svg class="art" viewBox="0 0 180 180" aria-hidden="true">${ART[mode]}</svg>`;
-
 let state = null, open = null, toastTimer = 0, drawn = "";
+
+// A device's mode is the id of its profile.
+const profileOf = id => state.profiles.find(p => p.id === id);
+const nameOf = id => profileOf(id).name;
+const modes = () => state.profiles.map(p => p.id);
+const tintOf = id => tint(profileOf(id));
+const otherThan = id => [state.default, ...modes()].find(m => m !== id);
+// Buttons side by side: up to three in a row, and four as two rows of two.
+const across = n => n === 4 ? 2 : Math.min(n, 3);
 
 const api = window.modesApi || (async (path, body) => {
   let reply;
@@ -49,14 +36,14 @@ function clockTime(seconds) {
   return when.toDateString() === today.toDateString() ? time
     : `${when.toLocaleDateString([], {weekday: "short"})} ${time}`;
 }
-const whenText = d => d.next ? `Until ${clockTime(d.next.at)}, then ${NAMES[d.next.mode]}` : "Until you change it";
+const whenText = d => d.next ? `Until ${clockTime(d.next.at)}, then ${nameOf(d.next.mode)}` : "Until you change it";
 const dayTime = minutes => new Date(2000, 0, 1, 0, minutes).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
 const nowMinutes = () => new Date().getHours() * 60 + new Date().getMinutes();
 // The main page
 
 function picker(current, id) {
-  return `<div class="pick" role="group" aria-label="Mode">${MODES.map(m =>
-    `<button id="${id}-${m}" data-set="${id}" data-mode="${m}" aria-pressed="${m === current}" class="${m === current ? "on" : ""}">${NAMES[m]}</button>`).join("")}</div>`;
+  return `<div class="pick" style="--n:${across(modes().length)}" role="group" aria-label="Profile">${modes().map(m =>
+    `<button id="${id}-${m}" data-set="${id}" data-mode="${m}" aria-pressed="${m === current}" class="${m === current ? "on" : ""}">${esc(nameOf(m))}</button>`).join("")}</div>`;
 }
 
 // A day as zones {from, to, mode}. The last may run past midnight; mode null
@@ -71,11 +58,11 @@ const span = z => z.whole ? 1440 : (z.to - z.from + 1440) % 1440;
 const pieces = z => z.whole ? [[0, 1440]] : z.to > z.from || z.to === 0 ? [[z.from, z.to || 1440]] : [[z.from, 1440], [0, z.to]];
 const share = minutes => `${(minutes / 14.4).toFixed(2)}%`;
 const strip = changes => `<span class="strip">${zones(changes).flatMap(z => pieces(z).map(([a, b]) =>
-  `<i class="${z.mode || "blank"}" style="left:${share(a)};width:${share(b - a)}"></i>`)).join("")}<u style="left:${share(nowMinutes())}"></u></span>`;
+  `<i class="${z.mode ? "tint" : "blank"}" style="${z.mode ? tintOf(z.mode) : ""};left:${share(a)};width:${share(b - a)}"></i>`)).join("")}<u style="left:${share(nowMinutes())}"></u></span>`;
 
 function card(d) {
   const others = d.mac === "others";
-  return `<article class="device ${d.mode}">${art(d.mode)}
+  return `<article class="device tint" data-mode="${d.mode}" style="${tintOf(d.mode)}">${art(profileOf(d.mode))}
     ${others ? `<div class="name"><b>${esc(d.name)}</b><small>Devices you have not set up</small></div>`
       : `<button class="name" id="name-${d.mac}" data-edit="${d.mac}" aria-label="Edit ${esc(d.name)}"><b>${esc(d.name)}</b></button>`}
     <button class="when" id="when-${d.mac}" data-timer="${d.mac}">${CLOCK}<span>${esc(whenText(d))}</span></button>
@@ -92,14 +79,14 @@ function draw() {
   const apart = Math.abs(state.clock - nowMinutes());
   if (Math.min(apart, 1440 - apart) > 10)
     problems.push(`The app's clock says ${dayTime(state.clock)} and this device says ${dayTime(nowMinutes())}. Schedules follow the app's clock.`);
-  const key = JSON.stringify([devices, others, strangers, problems, state.schedules_on, state.schedule, Math.floor(nowMinutes() / 10)]);
+  const key = JSON.stringify([state.profiles, devices, others, strangers, problems, state.schedules_on, state.schedule, Math.floor(nowMinutes() / 10)]);
   if (key === drawn) return;
   drawn = key;
   const focus = document.activeElement?.id;
   $("problems").innerHTML = problems.map(p => `<p>${esc(p)}</p>`).join("");
-  const modes = new Set(devices.map(d => d.mode));
+  const used = new Set(devices.map(d => d.mode));
   $("all").innerHTML = (devices.length < 2 ? "" :
-    `<h2>All your devices</h2>${picker(modes.size === 1 ? [...modes][0] : "", "all")}`)
+    `<h2>All your devices</h2>${picker(used.size === 1 ? [...used][0] : "", "all")}`)
     + `<div class="house"><button id="plan-all" data-plan="all" class="plain">${state.schedule.length ? `<span>House schedule</span>${strip(state.schedule)}`
       : "Set a house schedule"}</button>${toggle("schedules", state.schedules_on, "Schedules")}</div>`;
   $("devices").innerHTML = (devices.length ? devices.map(card).join("") : `<div class="empty"><h2>No devices yet</h2>
@@ -113,7 +100,9 @@ function draw() {
 }
 
 function show(next) {
-  state = next;
+  // The app was updated: open the page again, unless something is being edited.
+  if (state && next.version !== state.version && !open) return location.reload();
+  state = {...next, version: state?.version || next.version};
   $("login").hidden = true;
   $("app").hidden = false;
   draw();
@@ -154,7 +143,7 @@ function setMode(mac, mode) {
   if (before.every(d => d.mode === mode && !d.until)) return;
   const who = mac === "all" ? "All your devices" : before[0].name;
   act("modes", {changes: before.map(d => ({mac: d.mac, mode}))}, () =>
-    toast(`${who}: ${NAMES[mode]}`, "Undo", () => act("modes", {changes: undo})));
+    toast(`${who}: ${nameOf(mode)}`, "Undo", () => act("modes", {changes: undo})));
 }
 
 // Sheets
@@ -198,15 +187,15 @@ const timeButton = (id, label, at, open) => `<div class="field"><span>${label}</
   aria-label="${label}" aria-expanded="${Boolean(open)}">${at === null ? "Pick a time" : dayTime(at)}</button></div>`;
 
 function timerSheet(device) {
-  let mode = device.mode, minutes = null, at = null, open = false, then = device.then || (mode === "study" ? "kid" : "study");
+  let mode = device.mode, minutes = null, at = null, open = false, then = device.then || otherThan(mode);
   const picks = [[30, "30 min"], [60, "1 hour"], [120, "2 hours"], [180, "3 hours"]];
   const render = () => {
-    sheet(`${NAMES[mode]} for a while`, `<p>A timer for ${esc(device.name)}, just this once. It does not change the schedule.</p>
+    sheet(`${nameOf(mode)} for a while`, `<p>A timer for ${esc(device.name)}, just this once. It does not change the schedule.</p>
       <div class="field"><b>For how long?</b><div class="chips four">
         ${picks.map(([m, text]) => `<button data-m="${m}" class="${minutes === m ? "on" : ""}">${text}</button>`).join("")}</div></div>
       ${timeButton("at", "Or until", at, open)}${open ? timePad(at) : ""}
       <div class="field"><b>Then switch to</b><div class="chips">
-        ${MODES.filter(m => m !== mode).map(m => `<button data-then="${m}" class="${then === m ? "on" : ""}">${NAMES[m]}</button>`).join("")}</div></div>
+        ${modes().filter(m => m !== mode).map(m => `<button data-then="${m}" class="${then === m ? "on" : ""}">${esc(nameOf(m))}</button>`).join("")}</div></div>
       ${device.day.length ? '<p class="soft">If a scheduled change comes first, it ends the timer.</p>' : ""}
       <div class="actions"><button class="main" id="start">Start the timer</button>
         ${device.until ? '<button class="plain" id="forever">Remove the timer</button>' : ""}</div>`);
@@ -249,12 +238,12 @@ function sure(button, text, action) {
 
 function deviceSheet(device) {
   const known = find(device.mac);
-  let mode = "study";
+  let mode = state.default;
   sheet(known ? device.name : "Set up this device", `<form id="device" class="actions">
     <div class="field"><label for="device-name">Name</label>
       <input id="device-name" maxlength="40" autocomplete="off" placeholder="Such as Blue iPad" value="${esc(device.name)}" required></div>
-    ${known ? "" : `<div class="field"><b>Start on</b><div class="chips">${MODES.map(m =>
-      `<button type="button" data-start="${m}" class="${m === mode ? "on" : ""}">${NAMES[m]}</button>`).join("")}</div></div>`}
+    ${known ? "" : `<div class="field"><b>Start on</b><div class="chips">${modes().map(m =>
+      `<button type="button" data-start="${m}" class="${m === mode ? "on" : ""}">${esc(nameOf(m))}</button>`).join("")}</div></div>`}
     <dl class="facts"><dt>Address</dt><dd>${esc(device.ip || "Not on the network now")}</dd>
       <dt>Hardware address</dt><dd>${esc(device.mac)}</dd></dl>
     ${privateMac(device.mac) ? '<p class="soft">This device uses a private Wi-Fi address. On an iPhone or iPad, keep it on Fixed for this network, or it will need setting up again.</p>' : ""}
@@ -311,7 +300,7 @@ document.addEventListener("click", e => {
   else if (timer) timerSheet(find(timer));
   else if (plan) planSheet(plan);
   else if (b.id === "schedules") act("schedules", {on: !state.schedules_on}, () =>
-    toast(state.schedules_on ? "Schedules are on. They act from the next change" : "Schedules are off. Every mode stays as it is"));
+    toast(state.schedules_on ? "Schedules are on. They act from the next change" : "Schedules are off. Every device stays as it is"));
   else if (edit) deviceSheet(find(edit));
   else if (stranger) deviceSheet(state.strangers.find(d => d.mac === stranger));
   else if (b.id === "add-top" || b.id === "add-bottom" || "add" in b.dataset) pairSheet();
@@ -325,7 +314,7 @@ function planSheet(mac) {
   const shared = mac === "all", device = shared ? null : find(mac), body = $("sheet-body");
   const underneath = shared || mac === "others" ? [] : state.schedule;
   const blankName = underneath.length ? "House schedule" : "Not set";
-  const houseSays = zones(underneath).filter(z => z.mode).map(z => `${NAMES[z.mode]} ${z.whole ? "all day" : `from ${dayTime(z.from)} to ${dayTime(z.to)}`}`).join(", ");
+  const houseSays = zones(underneath).filter(z => z.mode).map(z => `${esc(nameOf(z.mode))} ${z.whole ? "all day" : `from ${dayTime(z.from)} to ${dayTime(z.to)}`}`).join(", ");
   let follows = shared || device.follows;
   let changes = (shared ? state.schedule : device.schedule).map(c => ({...c}));
   let picked = changes.length ? zones(changes).find(z => inZone(z, nowMinutes())).from : 0;
@@ -363,26 +352,26 @@ function planSheet(mac) {
     const z = chosen(), all = zones(changes), slim = span(z) < 150 ? "slim" : "";
     const under = zones(underneath).filter(u => u.mode);
     body.querySelector(".bar24").innerHTML = `<div class="track">
-      ${under.flatMap(u => pieces(u).map(([a, b]) => `<i class="under ${u.mode}" style="left:${share(a)};width:${share(b - a)}"><span>${b - a > 200 ? NAMES[u.mode] : ""}</span></i>`)).join("")}
-      ${all.flatMap(o => pieces(o).map(([a, b]) => `<button data-zone="${o.from}" class="zone ${o.mode || "blank"} ${o.from === z.from ? `on ${slim}` : ""}"
-        style="left:${share(a)};width:${share(b - a)}" aria-label="${o.mode ? NAMES[o.mode] : blankName}, ${dayTime(o.from)} to ${dayTime(o.to)}"><span>${o.mode && b - a > 200 ? NAMES[o.mode] : ""}</span></button>`)).join("")}
+      ${under.flatMap(u => pieces(u).map(([a, b]) => `<i class="under tint" style="${tintOf(u.mode)};left:${share(a)};width:${share(b - a)}"><span>${b - a > 200 ? esc(nameOf(u.mode)) : ""}</span></i>`)).join("")}
+      ${all.flatMap(o => pieces(o).map(([a, b]) => `<button data-zone="${o.from}" class="zone ${o.mode ? "tint" : "blank"} ${o.from === z.from ? `on ${slim}` : ""}"
+        data-mode="${o.mode || ""}" style="${o.mode ? tintOf(o.mode) : ""};left:${share(a)};width:${share(b - a)}" aria-label="${o.mode ? esc(nameOf(o.mode)) : blankName}, ${dayTime(o.from)} to ${dayTime(o.to)}"><span>${o.mode && b - a > 200 ? esc(nameOf(o.mode)) : ""}</span></button>`)).join("")}
       <u style="left:${share(nowMinutes())}"></u></div>
       ${z.whole ? "" : [["from", z.from, "Start"], ["to", z.to, "End"]].map(([end, at, says]) => `<b class="grip ${slim}" data-end="${end}" tabindex="0" role="slider"
         aria-label="${says}" aria-valuemin="0" aria-valuemax="1439" aria-valuenow="${at}" aria-valuetext="${dayTime(at)}" style="left:${share(end === "to" && !at ? 1440 : at)}"></b>`).join("")}
       <div class="hours"><span>12 AM</span><span>6 AM</span><span>Noon</span><span>6 PM</span><span>12 AM</span></div>`;
     body.querySelector(".zone-edit").innerHTML = `
-      <h3>${z.mode ? NAMES[z.mode] : blankName}<small>${z.whole ? "All day" : `${dayTime(z.from)} to ${dayTime(z.to)}${z.mode && z.to < z.from && z.to ? ", overnight" : ""}`}</small></h3>
+      <h3>${z.mode ? esc(nameOf(z.mode)) : blankName}<small>${z.whole ? "All day" : `${dayTime(z.from)} to ${dayTime(z.to)}${z.mode && z.to < z.from && z.to ? ", overnight" : ""}`}</small></h3>
       ${z.whole ? "" : `<div class="ends">${timeButton("from", "Starts", pad?.end === "from" ? pad.at : z.from, pad?.end === "from")}
         ${timeButton("to", "Ends", pad?.end === "to" ? pad.at : z.to, pad?.end === "to")}</div>${pad ? timePad(pad.at) : ""}`}
-      <div class="pick four" role="group" aria-label="Mode for this time">${[...MODES, null].map(m => `<button data-paint="${m || ""}" aria-pressed="${m === z.mode}"
-        class="${m === z.mode ? `on ${m || ""}` : ""}">${m ? NAMES[m] : blankName}</button>`).join("")}</div>
-      ${z.mode ? "" : `<p class="soft">${underneath.length ? `At this time ${esc(device.name)} does what the house schedule says. That is: ${houseSays}. It is the paler colour in the bar.` : "Nothing is scheduled at this time. The mode goes back to what it was before."}</p>`}`;
+      <div class="pick paint" style="--n:${modes().length < 4 ? modes().length + 1 : 3}" role="group" aria-label="Profile for this time">${[...modes(), null].map(m => `<button data-paint="${m || ""}" aria-pressed="${m === z.mode}"
+        class="${m === z.mode ? `on ${m ? "tint" : ""}` : ""}" style="${m ? tintOf(m) : ""}">${m ? esc(nameOf(m)) : blankName}</button>`).join("")}</div>
+      ${z.mode ? "" : `<p class="soft">${underneath.length ? `At this time ${esc(device.name)} does what the house schedule says. That is: ${houseSays}. It is the paler colour in the bar.` : "Nothing is scheduled at this time. The device goes back to the profile it had before."}</p>`}`;
   }
 
   sheet(shared ? "House schedule" : `Schedule for ${device.name}`, `${shared ? "" : toggle("follow", follows, mac === "others" ? "Use this schedule" : "Use schedules")}
     <div class="bar24"></div><div class="zone-edit"></div>
     <button class="plain" id="more">Add a period</button>
-    <p class="soft">The mode switches once, when a period starts or ends. If you switch by hand, that stays until the next one.
+    <p class="soft">The profile switches once, when a period starts or ends. If you switch by hand, that stays until the next one.
       ${shared ? "This is for all the devices you have set up. A period set on one device comes first. Everything else has its own schedule." : ""}</p>
     <button class="main" id="save-plan">Save</button>`);
   render();
@@ -454,13 +443,13 @@ function planSheet(mac) {
     const day = minutes();
     pad = null;
     if (!changes.length) {
-      paint(day, 1320, 420, "study");  // most often a night
+      paint(day, 1320, 420, state.default);  // most often a night
       keep(day, 1320);
     } else {
       const longest = zones(changes).reduce((a, b) => span(b) > span(a) ? b : a), long = Math.min(120, Math.floor(span(longest) / 45) * 15);
       if (!long) return toast("There is no room for another period");
       const from = Math.round((longest.from + (span(longest) - long) / 2) / 15) * 15 % 1440;
-      paint(day, from, (from + long) % 1440, longest.mode === "study" ? "kid" : "study");
+      paint(day, from, (from + long) % 1440, longest.mode === state.default ? otherThan(state.default) : state.default);
       keep(day, from);
     }
     render();
@@ -470,11 +459,11 @@ function planSheet(mac) {
     closeSheet();
     const next = !shared && find(mac).next;
     toast(!state.schedules_on ? "Saved. Schedules are switched off for all devices"
-      : next && find(mac).day.length ? `Next change: ${NAMES[next.mode]} at ${clockTime(next.at)}` : "Saved");
+      : next && find(mac).day.length ? `Next change: ${nameOf(next.mode)} at ${clockTime(next.at)}` : "Saved");
   });
 }
 
-// What the modes do, from AdGuard's settings now
+// What the profiles do, from AdGuard's settings now
 
 const ICON = {
   open: '<svg class="open" viewBox="0 0 24 24" aria-label="Opens"><circle cx="12" cy="12" r="11"/><path d="M7 12.5l3.4 3.4L17 9"/></svg>',
@@ -486,37 +475,33 @@ const SEARCH = {google: "Google", bing: "Bing", duckduckgo: "DuckDuckGo", ecosia
 const line = (icon, title, text = "") => `<li>${ICON[icon]}<div><b>${title}</b>${text && `<p>${text}</p>`}</div></li>`;
 const plural = (n, one) => `${n.toLocaleString()} ${one}${n === 1 ? "" : "s"}`;
 
-function explainMode(mode, x) {
-  const fold = (name, list, note = "") => `<details><summary>${esc(name)}<span>${note || list.length}</span></summary>
-    <p>${list.map(esc).join("<br>")}</p></details>`;
-  const lists = x.lists.map(l => `${esc(l.name)}, ${plural(l.rules, "rule")}`).join("<br>");
-  const own = x.own_rules ? `${lists && "<br>"}${plural(x.own_rules, "rule")} of your own` : "";
-  const services = x.services.map(esc).join(", ") + (x.services_pause ? "<br>Paused at times set in AdGuard" : "");
-  const search = x.safe_search.map(k => SEARCH[k] || esc(k)).join(", ");
-  const behind = line(x.upstream.blocks ? "blocked" : "none", x.upstream.blocks ? `${x.upstream.blocks[0].toUpperCase()}${x.upstream.blocks.slice(1)}, a second time` : "The DNS service behind AdGuard",
-    `${esc(x.upstream.name)} answers what AdGuard lets through${x.upstream.blocks ? ", and blocks these in every mode" : ""}`);
-  const common = [
-    line(lists || own ? "blocked" : "none", "Ads and trackers", lists + own || "No list is on"),
-    line(x.services.length ? "blocked" : "none", "Apps and services", services || "None chosen"),
-    line(x.adult ? "blocked" : "none", "Adult sites", x.adult ? "AdGuard's parental control" : "AdGuard's parental control is off"),
-    line(x.malware ? "blocked" : "none", "Malware and scams", x.malware ? "AdGuard's safe browsing" : "AdGuard's safe browsing is off"),
-    line(search ? "blocked" : "none", "Explicit search results", search ? `Safe search is locked on: ${search}` : "Safe search is not forced"),
-  ].join("");
-  const body = {
-    study: () => x.study_works ? `<ul>
-      ${line("open", `Only these ${x.sites.length} services`, "Tap one for its addresses, with the servers it needs")}</ul>
-      <div class="sites">${x.sites.map(s => fold(s.name, [...s.domains, ...s.missing.map(d => `${d} (missing in AdGuard)`)],
-        s.missing.length ? `${s.missing.length} missing` : "")).join("")}${x.other.length ? fold("Also open", x.other) : ""}</div>
+function explainProfile(p, x) {
+  const fold = ({name, domains}) => `<details><summary>${esc(name)}<span>${domains.length}</span></summary><p>${domains.map(esc).join("<br>")}</p></details>`;
+  const some = parts => parts.filter(Boolean).join("<br>");
+  const lists = p.lists && some([...x.lists.map(l => `${esc(l.name)}, ${plural(l.rules, "rule")}`), x.own_rules && `${plural(x.own_rules, "rule")} of your own`]);
+  const services = some([p.services && x.services.map(esc).join(", "), p.services && x.services_pause && "Paused at times set in AdGuard",
+    p.block_services.length && `Only in this profile: ${p.block_services.map(esc).join(", ")}`]);
+  const search = p.safe_search.map(k => SEARCH[k] || esc(k)).join(", ");
+  const filters = [
+    [lists, "Ads and trackers", lists, "No list is used"],
+    [p.block_sites.length, "Sites blocked in this profile", p.block_sites.map(esc).join("<br>")],
+    [services, "Apps and services", services, "None"],
+    [p.adult, "Adult sites", "AdGuard's parental control", "AdGuard's parental control is off"],
+    [p.malware, "Malware and scams", "AdGuard's safe browsing", "AdGuard's safe browsing is off"],
+    [search, "Explicit search results", `Safe search is locked on: ${search}`, "Safe search is not forced"],
+  ];
+  const {blocks, name} = x.upstream;
+  const common = filters.filter(([on, , , off]) => on || off).map(([on, title, yes, no]) => line(on ? "blocked" : "none", title, on ? yes : no)).join("")
+    + line(blocks ? "blocked" : "none", blocks ? `${blocks[0].toUpperCase()}${blocks.slice(1)}, ${p.adult || p.malware ? "a second time" : "by the DNS service"}` : "The DNS service behind AdGuard",
+      `${esc(name)} answers what AdGuard lets through${blocks ? ", and blocks these in every profile" : ""}`);
+  const body = !p.only ? `<ul>${line("open", `Everything${filters.some(([on]) => on) || blocks ? ", except:" : ""}`)}${common}</ul>`
+    : !p.only.length ? `<ul>${line("blocked", "Everything", "No site or app opens")}</ul>`
+      : `<ul>${line("open", `Only ${p.only.length === 1 ? "this service" : `these ${p.only.length} services`}`, "Tap one for its addresses, with the servers it needs")}</ul>
+      <div class="sites">${p.only.map(fold).join("")}</div>
       <ul>${line("blocked", "Everything else", "Any site or app that is not listed")}</ul>
-      <h4>Blocked even inside the listed sites</h4><ul>${common}${behind}</ul>`
-      : `<p class="alarm">AdGuard does not have the study list, so Study works like Kid now.</p><ul>${common}${behind}</ul>`,
-    kid: () => `<ul>${line("open", "Everything, except:")}${common}${behind}</ul>`,
-    off: () => `<ul>${line("open", "Everything AdGuard sees", "No lists, no blocked apps, no forced safe search")}${behind}</ul>`,
-  }[mode]();
-  const says = {study: "A short list of sites, and nothing else.", kid: "The open internet with the house rules.",
-    off: "AdGuard lets everything through."}[mode];
-  return `<section class="mode" data-is="${mode}"><div class="cap ${mode}">${art(mode)}<h3>${NAMES[mode]}</h3><p>${says}</p>
-    ${mode === x.default ? "<strong>Now the default for devices you have not set up</strong>" : ""}</div>${body}</section>`;
+      <h4>Blocked even inside the listed sites</h4><ul>${common}</ul>`;
+  return `<section class="mode" data-is="${p.id}"><div class="cap tint" style="${tint(p)}">${art(p)}<h3>${esc(p.name)}</h3><p>${esc(p.says)}</p>
+    ${p.id === x.default ? "<strong>Now used for devices you have not set up</strong>" : ""}</div>${body}</section>`;
 }
 
 async function explainSheet() {
@@ -526,12 +511,12 @@ async function explainSheet() {
   } catch (error) {
     return failed(error);
   }
-  sheet("What the modes do", `${picker(facts.default, "see")}
-    <div class="modes">${MODES.map(m => explainMode(m, facts)).join("")}</div>
-    <p class="soft">This is what AdGuard is set to now. Change lists, apps and safe search in AdGuard; Study and Kid follow.
+  sheet("What the profiles do", `${picker(facts.default, "see")}
+    <div class="modes">${facts.profiles.map(p => explainProfile(p, facts)).join("")}</div>
+    <p class="soft">This is what AdGuard is set to now. Lists, apps and safe search are changed in AdGuard, the rest in profiles.json.
       After a switch, a page that is already open can keep working for a few minutes.</p>`, {wide: true});
   const see = mode => {
-    $("sheet-body").querySelector(".modes").dataset.see = mode;
+    $("sheet-body").querySelectorAll(".mode").forEach(m => m.classList.toggle("seen", m.dataset.is === mode));
     $("sheet-body").querySelectorAll(".pick button").forEach(b => {
       b.classList.toggle("on", b.dataset.mode === mode);
       b.setAttribute("aria-pressed", b.dataset.mode === mode);

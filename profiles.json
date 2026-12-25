@@ -1,0 +1,32 @@
+{
+  "default": "study",
+  "profiles": [
+    {
+      "id": "study",
+      "name": "Study",
+      "says": "A short list of sites, and nothing else.",
+      "color": "#17594a",
+      "picture": "book",
+      "only": ["khanacademy", "iew", "zoom", "gmail", "google-drive", "google-search", "wikipedia"]
+    },
+    {
+      "id": "kid",
+      "name": "Kid",
+      "says": "The open internet with the house rules.",
+      "color": "#ffc533",
+      "picture": "kite"
+    },
+    {
+      "id": "no-filter",
+      "name": "No filter",
+      "says": "AdGuard lets everything through.",
+      "color": "#ff8767",
+      "picture": "door",
+      "lists": false,
+      "services": false,
+      "adult": false,
+      "malware": false,
+      "safe_search": false
+    }
+  ]
+}

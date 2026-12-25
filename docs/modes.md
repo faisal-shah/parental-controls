@@ -1,25 +1,27 @@
-# Why modes work this way
+# Why it works this way
 
 The findings behind the design, from 2026-12-25. `../README.md` shows the whole
-system and `../app/README.md` how the app behaves.
+system, `profiles.md` how to write a profile, and `../app/README.md` how the app
+behaves.
 
-## Modes in AdGuard Home
+## Profiles in AdGuard Home
 
 AdGuard Home has no named profiles, in 0.107.79 or in 1.0.3. It has the parts:
-rules can be limited to a device tag (`$ctag=`), and each device or group of
-addresses can have its own blocked services, safe search, filtering switch and
-upstream DNS. A mode is one tag plus those settings, and a switch is one API
-call that takes a few milliseconds. `lab/profiles.py` tests this on both
-versions.
+rules can be limited to a client tag (`$ctag=`), and each device or group of
+addresses can have its own safe search, filtering switch and blocked services. A
+profile is one tag plus those settings, and a switch is one API call that takes
+a few milliseconds. `lab/app_test.py` tests this; `HNW_AGH` chooses the version.
 
 Limits:
 
-- Public lists are on or off for the whole AdGuard. A list for one mode only
-  needs a copy with `$ctag=` on every rule.
-- A device's own blocked services replace the global ones; they do not add up.
-  The app uses only the global ones, so they stay in AdGuard's own page.
-- The study rule is one `*$denyallow=...` rule. Allow rules (`@@`) would switch
-  off safe search, blocked services and the ad list for the sites they name.
+- Public lists are on or off for the whole AdGuard. A profile can leave them all
+  out, but not add one.
+- A device's own blocked services replace the global ones; they do not add up. So
+  a profile's extra services become rules, taken from AdGuard's own definitions.
+- `only` is one `*$denyallow=...` rule. Allow rules (`@@`) would switch off safe
+  search, blocked services and the ad list for the sites they name.
+- AdGuard loads changed rules in the background, within about a second. That
+  happens when profiles are edited, not when a device is switched.
 
 ## Telling devices apart
 
@@ -62,26 +64,26 @@ Not tested: names ending in `.lan`, which only the router's dnsmasq knows.
   ([Apple](https://support.apple.com/en-us/102509)). Android's stays until a
   factory reset by default
   ([Android](https://source.android.com/docs/core/connect/wifi-mac-randomization-behavior)).
-- A device that copies another's MAC address gets that device's mode, once the
+- A device that copies another's MAC address gets that device's profile, once the
   other is off the network.
 - Names a device looked up before a switch stay in its own cache until they
   expire.
 
 ## Schedules act once
 
-A schedule switches the mode at the start and the end of a period and does
-nothing in between. Enforcing it all the time would undo a mode set by hand
+A schedule switches the profile at the start and the end of a period and does
+nothing in between. Enforcing it all the time would undo a profile set by hand
 within a second. The house schedule and a device's own periods are merged into
 one day per device before anything acts on it, so a house change that falls
 inside a device's own period does not exist for that device.
 
 ## Blocking DNS over HTTPS
 
-In study mode a DoH server's name does not resolve, so only apps that connect to
+When only listed sites open, a DoH server's name does not resolve, so only apps that connect to
 a fixed address get past AdGuard. OpenWrt's banIP can block a
 [published list](https://github.com/dibdot/DoH-IP-blocklists) of DoH servers
 that is refreshed several times a day. None of its 1,662 IPv4 addresses matched
-the 282 addresses of 80 study-mode names on 2026-12-25. VPNs and unlisted
+the 282 addresses of the 80 names in Study on 2026-12-25. VPNs and unlisted
 servers get through. The policies in `browsers/` switch DoH off in Chrome and
 Firefox.
 
