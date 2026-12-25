@@ -19,5 +19,7 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - The mode called No filter on screen is `off` in the code, API and state.
 - A schedule acts once per change. Never make it enforce a mode.
 - Site logins come from the environment (`IEW_USER`, `IEW_PASS`).
+- `browsers/mac.mobileconfig` is generated: run `browsers/build-mac.py` after
+  changing a policy file.
 - Router settings go through UCI, so they show in the web interface.
 - Keep documents technical: no advice about which sites suit children.

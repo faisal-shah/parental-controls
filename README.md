@@ -106,7 +106,7 @@ In this order. Each step works on its own, and a later one can be left out.
 | Rate limit | Settings > DNS settings | `1000`. The default, 20 a second, counts a whole /24 network, and one page can need more |
 | Safe search, parental control, safe browsing | Settings > General settings | On |
 | Block lists | Filters > DNS blocklists | AdGuard DNS filter, and any others |
-| Blocked services | Filters > Blocked services | As wanted; applies to Study and Kid |
+| Blocked services | Filters > Blocked services | iCloud Private Relay, which would take Safari's lookups past AdGuard on Apple devices; others as wanted. Applies to Study and Kid |
 | Study rule | Filters > Custom filtering rules | The lines of `whitelist/study-mode-rule.txt`. They touch only devices in Study |
 | Setup page | Filters > Custom filtering rules | <code>&#124;&#124;setup.home.arpa^$dnsrewrite=NOERROR;A;APP_IP</code> |
 
@@ -135,12 +135,18 @@ every device.
 ### 4. The computers' browsers
 
 ```sh
-sudo browsers/install.sh
+sudo browsers/install.sh    # Linux
+browsers/install.sh         # Mac; then approve it in System Settings
 ```
 
-installs the policies for every account on a Linux computer, parents included,
-and replaces an existing `policies.json`. Restart the browsers; `chrome://policy` and
-`about:policies` show what is active.
+The policies apply to every account on the computer, parents included. Restart
+the browsers; `chrome://policy` and `about:policies` show what is active.
+
+- **Linux**: replaces an existing `policies.json` of either browser.
+- **Mac**: opens `mac.mobileconfig`, a configuration profile. Approve it under
+  General > Device Management, where it is also removed; removing it takes an
+  administrator's password. `build-mac.py` makes it from the two JSON files. Not
+  yet tried on a Mac.
 
 | Purpose | Chrome | Firefox |
 |---|---|---|
@@ -155,7 +161,10 @@ delete the files it is kept in. AdGuard's query log is the record a child cannot
 reach: names of sites, not pages, per device once step 3 is done.
 
 Chromium, Edge and Brave read other folders and are not covered, nor are phones
-and tablets.
+and tablets. Safari is not either: Apple accepts its
+[two matching settings](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.applicationaccess.yaml),
+`allowSafariPrivateBrowsing` and `allowSafariHistoryClearing`, only from a device
+management service. AdGuard filters Safari like everything else.
 
 ## Working on it
 
@@ -167,6 +176,7 @@ to install.
 |---|---|
 | `app/` | `lab/app_test.py --shots DIR` |
 | `router/`, or how the app talks to the router | `lab/devices.py IMAGE` |
+| `browsers/*.json` | `browsers/build-mac.py` |
 | `whitelist/` | `lab/study.py`, then `lab/run.py SITE` |
 | The rule's form | `lab/rule_forms.py`, `lab/profiles.py` |
 | The lab's isolation | `lab/leaktest.py` |
