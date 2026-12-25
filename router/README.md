@@ -1,7 +1,11 @@
 # Router
 
 For OpenWrt 24.10 on the children's router, with AdGuard Home on its outside.
-`../docs/modes.md` explains why; do its step 1 first.
+`../docs/modes.md` explains why.
+
+First give AdGuard's and the app's machines a route to the children's network,
+`CHILDREN_NET via ROUTER_IP`, that survives a restart. Without it the change
+below stops DNS.
 
 ```sh
 sh apply.sh ADGUARD_IP APP_IP CHILDREN_NET

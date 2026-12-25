@@ -1,43 +1,172 @@
 # parental-controls
 
-Filtering for the children's devices on a home network, built on
-[AdGuard Home](https://github.com/AdguardTeam/AdGuardHome) and an OpenWrt router.
+Filtering for the children's devices on a home network: which sites open, per
+device, switched from a phone.
 
-| Folder | Holds | State |
+It is built from parts that each do one job:
+
+| Part | Job | In this repo |
 |---|---|---|
-| `browsers/` | Chrome and Firefox policies, and their installer | Ready |
-| `whitelist/` | Study mode: the only sites that open | Tested, except what `whitelist/README.md` lists |
-| `router/` | OpenWrt settings that let AdGuard see each device | Tested on virtual machines |
-| `docs/modes.md` | How each device gets its own mode; the planned profile app | App not written |
-| `lab/` | The tests: sandboxed browser, private AdGuard, virtual network | |
+| [AdGuard Home](https://github.com/AdguardTeam/AdGuardHome) | Answers every name lookup, or blocks it. All filtering happens here | Settings below |
+| Cloudflare for Families | The DNS service AdGuard asks. Blocks malware and adult sites again | Settings below |
+| Modes, a small web app | Puts each device in a mode, by hand, by timer or by schedule | `app/` |
+| Study list | The only sites that open in study mode | `whitelist/` |
+| OpenWrt router | Sends all DNS to AdGuard and lets it see which device asks | `router/` |
+| Browser policies | Close the ways around it inside Chrome and Firefox | `browsers/` |
+| Lab | Tests all of it without touching the real network | `lab/` |
 
-## Browser policies
+## How it fits together
+
+```mermaid
+flowchart LR
+    subgraph children["Children's network"]
+        D[Devices]
+        R["OpenWrt router<br/>router/"]
+    end
+    subgraph server["Server: one machine or two"]
+        A["AdGuard Home"]
+        M["Modes app<br/>app/"]
+    end
+    P[Parent's phone] -->|web page| M
+    D -->|every DNS lookup| R
+    R -->|"port 53, with the device's own address"| A
+    R -->|"which MAC has which IP, every minute"| M
+    M -->|"API: this device is in this mode"| A
+    A -->|what it lets through| C["Cloudflare for Families<br/>1.1.1.3"]
+```
+
+The app is not in the path of any traffic. If it stops, AdGuard keeps filtering
+with the last modes. If AdGuard stops, nothing resolves: the children's network
+has no other DNS.
+
+## What it assumes
+
+- An always-on machine runs AdGuard Home. The app runs on the same machine or
+  another, in its own container for example. Both have fixed addresses.
+- The children's devices are behind an OpenWrt router of their own, and the
+  server is on the outside of it. With one router for everyone the route and the
+  NAT rules are not needed; this has not been tested.
+- AdGuard's administrator login is for parents. The app holds it, because
+  AdGuard has no lesser one.
+- A mode belongs to a device. People who share a device share its mode.
+- The children do not administer the router, the server or their computers.
+
+## What happens to a lookup
+
+```mermaid
+flowchart TD
+    Q["A device looks up a name"] --> C{"Which AdGuard client<br/>has this address?"}
+    C -->|a device that is set up| M{Its mode}
+    C -->|no device| E["'Everything else'"] --> M
+    M -->|Study| S{"On the study list?"}
+    S -->|no| B[Blocked]
+    S -->|yes| H
+    M -->|Kid| H{"On a block list, a blocked<br/>service, adult or malware?"}
+    H -->|yes| B
+    H -->|no| F["Safe search names answered<br/>with their safe address"]
+    M -->|No filter| U
+    F --> U{"Cloudflare: malware<br/>or adult site?"}
+    U -->|yes| B
+    U -->|no| O[Opens]
+```
+
+| Mode | What opens |
+|---|---|
+| Study | Only the sites in `whitelist/`. AdGuard's lists still apply inside them. The default for devices nobody has set up |
+| Kid | Everything except what AdGuard blocks for the whole house |
+| No filter | Everything. AdGuard blocks nothing; Cloudflare still does |
+
+Schedules and timers are described in [app/README.md](app/README.md), the design
+and its alternatives in [docs/modes.md](docs/modes.md).
+
+## Why each layer
+
+| Layer | What gets past without it |
+|---|---|
+| AdGuard Home | Everything |
+| Router sends port 53 to AdGuard | A device with its own DNS setting, such as 8.8.8.8 |
+| Browser policies, DNS over HTTPS off | A browser that does its lookups inside HTTPS |
+| Cloudflare for Families | Adult and malware sites AdGuard's lists miss, and all of them in No filter |
+| Safe search in AdGuard | Explicit results from a search engine that is itself allowed |
+| No private or guest browsing, history kept | Browsing that leaves no trace on the computer |
+
+What still gets through: a VPN; an app that connects to a fixed IP address; an
+app with its own DNS over HTTPS server (OpenWrt's banIP can block
+[a list of those](https://github.com/dibdot/DoH-IP-blocklists)); mobile data.
+
+## Setting it up
+
+In this order. Each step works on its own, and a later one can be left out.
+
+### 1. AdGuard Home
+
+| Setting | Page | Value |
+|---|---|---|
+| Upstream DNS servers | Settings > DNS settings | [Cloudflare for Families](https://developers.cloudflare.com/1.1.1.1/setup/): `1.1.1.3`, `1.0.0.3`, `2606:4700:4700::1113`, `2606:4700:4700::1003` |
+| Rate limit | Settings > DNS settings | `1000`. The default, 20 a second, counts a whole /24 network, and one page can need more |
+| Safe search, parental control, safe browsing | Settings > General settings | On |
+| Block lists | Filters > DNS blocklists | AdGuard DNS filter, and any others |
+| Blocked services | Filters > Blocked services | As wanted; applies to Study and Kid |
+| Study rule | Filters > Custom filtering rules | The lines of `whitelist/study-mode-rule.txt`. They touch only devices in Study |
+| Setup page | Filters > Custom filtering rules | <code>&#124;&#124;setup.home.arpa^$dnsrewrite=NOERROR;A;APP_IP</code> |
+
+Cloudflare is the second filter because it is independent: another company's
+lists, applied in every mode. To check it, look up `nudity.testcategory.com`; it
+answers `0.0.0.0`.
+
+Safe search covers Google, Bing, DuckDuckGo, Ecosia, Pixabay, Yandex and
+YouTube, not Brave Search, Yahoo or Startpage. AdGuard uses YouTube's
+[Moderate](https://knowledge.workspace.google.com/admin/youtube/manage-your-organizations-youtube-settings)
+restriction; Strict hides more, and both hide comments.
+
+There is no hosts file here. One can also force safe search, by pointing
+Google's names at Google's safe search address, but it covers one computer, only
+the names written in it, and cannot follow a mode. AdGuard does the same for
+every device.
+
+### 2. The app
+
+[app/README.md](app/README.md). Until step 3 it cannot tell devices apart.
+
+### 3. The router
+
+[router/README.md](router/README.md). Test it first with `lab/devices.py`.
+
+### 4. The computers' browsers
 
 ```sh
 sudo browsers/install.sh
 ```
 
-installs them for every account on a Linux computer. Restart the browsers after.
-To see them applied, open `chrome://policy` or `about:policies`.
+installs the policies for every account on a Linux computer, parents included,
+and replaces an existing `policies.json`. Restart the browsers; `chrome://policy` and
+`about:policies` show what is active.
 
-| Setting | Chrome | Firefox |
+| Purpose | Chrome | Firefox |
 |---|---|---|
-| No private browsing | [`IncognitoModeAvailability: 1`](https://chromeenterprise.google/policies/#IncognitoModeAvailability) | [`DisablePrivateBrowsing`](https://firefox-admin-docs.mozilla.org/reference/policies/disableprivatebrowsing/) |
-| No DNS over HTTPS, which would get around AdGuard | [`DnsOverHttpsMode: off`](https://chromeenterprise.google/policies/#DnsOverHttpsMode) | [`DNSOverHTTPS`](https://firefox-admin-docs.mozilla.org/reference/policies/dnsoverhttps/), off and locked |
+| No private browsing | [`IncognitoModeAvailability: 1`](https://chromeenterprise.google/policies/#IncognitoModeAvailability), `BrowserGuestModeEnabled: false` | [`DisablePrivateBrowsing`](https://firefox-admin-docs.mozilla.org/reference/policies/disableprivatebrowsing/) |
+| No DNS over HTTPS | [`DnsOverHttpsMode: off`](https://chromeenterprise.google/policies/#DnsOverHttpsMode) | [`DNSOverHTTPS`](https://firefox-admin-docs.mozilla.org/reference/policies/dnsoverhttps/), off and locked |
+| History cannot be deleted | [`AllowDeletingBrowserHistory: false`](https://chromeenterprise.google/policies/#AllowDeletingBrowserHistory) | No such policy exists |
+| History cannot be switched off | | `places.history.enabled` locked on, `SanitizeOnShutdown: false`, `DisableForgetButton` |
+| No second profile, which would have a history of its own | `BrowserAddPersonEnabled: false` | `BlockAboutProfiles`, `DisableProfileRefresh` |
 
-The installer replaces an existing `policies.json` for either browser. Chromium,
-Edge and Brave read other folders and are not covered.
+In Firefox a user can still clear the history by hand, and in either browser can
+delete the files it is kept in. AdGuard's query log is the record a child cannot
+reach: names of sites, not pages, per device once step 3 is done.
 
-## AdGuard Home settings
+Chromium, Edge and Brave read other folders and are not covered, nor are phones
+and tablets.
 
-| Setting | Value |
+## Working on it
+
+`CLAUDE.md` has the rules for changes. The tests need no root and leave the
+computer's own network settings alone; [lab/README.md](lab/README.md) says what
+to install.
+
+| Changed | Run |
 |---|---|
-| Upstream DNS | [Cloudflare for Families](https://blog.cloudflare.com/introducing-1-1-1-1-for-families/): `1.1.1.3`, `1.0.0.3`, `2606:4700:4700::1113`, `2606:4700:4700::1003`. Blocks malware and adult content |
-| Safe search | On for Google, Bing, DuckDuckGo, Ecosia, Pixabay, Yandex and YouTube. Brave Search, Yahoo and Startpage are not covered |
-| Rate limit | 1000. The default of 20 a second counts a whole /24 network, and one page can ask for more |
-
-YouTube has two levels of
-[restriction](https://knowledge.workspace.google.com/admin/youtube/manage-your-organizations-youtube-settings).
-Google calls Strict the most restrictive, though it does not block everything,
-and says Moderate makes a much larger collection of videos available. Both hide
-comments. AdGuard uses Moderate. Neither is YouTube Kids.
+| `app/` | `lab/app_test.py --shots DIR` |
+| `router/`, or how the app talks to the router | `lab/devices.py IMAGE` |
+| `whitelist/` | `lab/study.py`, then `lab/run.py SITE` |
+| The rule's form | `lab/rule_forms.py`, `lab/profiles.py` |
+| The lab's isolation | `lab/leaktest.py` |

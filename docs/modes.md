@@ -1,44 +1,25 @@
-# A mode for each device
+# Why modes work this way
 
-Researched and tested 2026-12-25. The profile app described here is not written.
+The findings behind the design, from 2026-12-25. `../README.md` shows the whole
+system and `../app/README.md` how the app behaves.
 
-| Mode | What opens |
-|---|---|
-| Study | Only the sites in `whitelist/` |
-| Kid | Everything except the block lists and chosen services |
-| Off | Everything the upstream DNS answers |
-
-## Finding
+## Modes in AdGuard Home
 
 AdGuard Home has no named profiles, in 0.107.79 or in 1.0.3. It has the parts:
 rules can be limited to a device tag (`$ctag=`), and each device or group of
 addresses can have its own blocked services, safe search, filtering switch and
-upstream DNS. A mode is one tag plus those settings. `lab/profiles.py` tests
-this: three devices in three modes at once, every switch correct, a few
-milliseconds each, on both versions.
+upstream DNS. A mode is one tag plus those settings, and a switch is one API
+call that takes a few milliseconds. `lab/profiles.py` tests this on both
+versions.
 
 Limits:
 
 - Public lists are on or off for the whole AdGuard. A list for one mode only
   needs a copy with `$ctag=` on every rule.
 - A device's own blocked services replace the global ones; they do not add up.
-- Changing a mode by hand means editing a device's tag and settings on the
-  Clients page.
-
-## Plan
-
-Keep AdGuard. Add a small app next to it, for example in its own Proxmox
-container: a page with each child and Study / Kid / Off buttons, optional timer,
-behind a password. It calls AdGuard's API. If it stops, AdGuard keeps the last
-mode.
-
-```mermaid
-flowchart LR
-    P[Parent's phone] --> M[profile app]
-    M -->|"API: change the device's tag, settings and address"| A[AdGuard Home]
-    D[Children's devices] --> R[children's router] -->|each device's own address| A
-    R -->|"list of MAC and IP addresses, every minute"| M
-```
+  The app uses only the global ones, so they stay in AdGuard's own page.
+- The study rule is one `*$denyallow=...` rule. Allow rules (`@@`) would switch
+  off safe search, blocked services and the ad list for the sites they name.
 
 ## Telling devices apart
 
@@ -70,27 +51,29 @@ See `router/README.md` for where each setting is in the web interface.
 
 Not tested: names ending in `.lan`, which only the router's dnsmasq knows.
 
-## Pairing
+## Identity
 
-The device opens `http://setup.home.arpa` (an AdGuard rewrite, open in every
-mode) and enters the code shown on the parent's page. The switch sees the
-device's IP address, finds its MAC address in the router's list, and the parent
-names it. AdGuard then holds one client per child or device, with the MAC and current
-IP addresses. The switch refreshes the addresses regularly.
-
-- Unpaired devices match a `192.168.20.0/24` client with the strict default. An
-  exact address wins over the range.
-- A changed IP address or MAC address falls back to the strict default.
+- A device is its MAC address, because its IP address can change. AdGuard is
+  given both.
+- An exact address wins over a range in AdGuard, so one client for the whole
+  children's network catches everything that is not set up.
 - iPhones and iPads keep one MAC address per network by default, but forgetting
   the network can change it
   ([Apple](https://support.apple.com/en-us/102509)). Android's stays until a
   factory reset by default
   ([Android](https://source.android.com/docs/core/connect/wifi-mac-randomization-behavior)).
-- A mode belongs to a device, not a person. Accounts sharing a computer share
-  its mode.
-- A device that copies a paired device's MAC address gets that device's mode.
+- A device that copies another's MAC address gets that device's mode, once the
+  other is off the network.
 - Names a device looked up before a switch stay in its own cache until they
   expire.
+
+## Schedules act once
+
+A schedule switches the mode at the start and the end of a period and does
+nothing in between. Enforcing it all the time would undo a mode set by hand
+within a second. The house schedule and a device's own periods are merged into
+one day per device before anything acts on it, so a house change that falls
+inside a device's own period does not exist for that device.
 
 ## Blocking DNS over HTTPS
 
