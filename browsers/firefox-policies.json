@@ -1,9 +1,19 @@
 {
   "policies": {
+    "BlockAboutProfiles": true,
+    "DisableForgetButton": true,
     "DisablePrivateBrowsing": true,
+    "DisableProfileRefresh": true,
     "DNSOverHTTPS": {
       "Enabled": false,
       "Locked": true
-    }
+    },
+    "Preferences": {
+      "places.history.enabled": {
+        "Value": true,
+        "Status": "locked"
+      }
+    },
+    "SanitizeOnShutdown": false
   }
 }

@@ -1,4 +1,7 @@
 {
+  "AllowDeletingBrowserHistory": false,
+  "BrowserAddPersonEnabled": false,
+  "BrowserGuestModeEnabled": false,
   "DnsOverHttpsMode": "off",
   "IncognitoModeAvailability": 1
 }
