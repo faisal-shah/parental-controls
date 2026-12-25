@@ -1,0 +1,23 @@
+# Zoom. UNTESTED: from Zoom's network article (see README.md in this folder).
+zoom.us                                     # meetings
+zoom.com                                    # meetings and support
+gstatic.com                                 # Google static files; Zoom lists it for all clients
+googleapis.com                              # Google APIs; Zoom lists it for all clients
+hcaptcha.com                                # the "are you human" check
+# Certificate checks Zoom's article lists; none of these is a website.
+crl3.digicert.com
+crl4.digicert.com
+ocsp.digicert.com
+crl.entrust.net
+certificates.godaddy.com
+crl.godaddy.com
+ocsp.godaddy.com
+certificates.starfieldtech.com
+crl.starfieldtech.com
+ocsp.starfieldtech.com
+ocsp.sectigo.com
+crl.sectigo.com
+ocsp.usertrust.com
+crl.usertrust.com
+ocsp.comodoca.com
+crl.comodoca.com

@@ -1,0 +1,4 @@
+# A failed check or page is a result to record, so catching everything around
+# one is intended.
+[lint]
+ignore = ["BLE001", "S110"]

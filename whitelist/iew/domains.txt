@@ -1,0 +1,10 @@
+# IEW course streaming, signed in. Reasons and what was left out: README.md.
+iew.com                                     # the site, sign-in, video pages
+iewtoolbox.lovemygroups.com                 # the Toolbox; iew.com/toolbox leads here
+mux.com                                     # the video streams
+cdn.jsdelivr.net                            # the video player's code
+storage.googleapis.com                      # file downloads, chapter markers
+licensing.bitmovin.com                      # the player's licence check
+fonts.googleapis.com                        # fonts
+fonts.gstatic.com                           # fonts
+use.fontawesome.com                         # icons

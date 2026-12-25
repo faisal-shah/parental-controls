@@ -1,0 +1,10 @@
+# Khan Academy, signed out. One domain per line; each includes its subdomains.
+# Reasons and what was left out: README.md in this folder.
+khanacademy.org                             # the site and its API
+kastatic.org                                # scripts, styles, images, videos
+kasandbox.org                               # runs the programming projects
+ajax.googleapis.com                         # the jQuery library for jQuery lessons
+upload.wikimedia.org                        # pictures in some jQuery lessons; serves all Wikimedia files
+ka-perseus-images.s3.amazonaws.com          # images in older content
+ka-perseus-graphie.s3.amazonaws.com         # older graphs, named in the site's code
+ka-cs-scratchpad-audio.s3.amazonaws.com     # programming audio, named in KA's docs

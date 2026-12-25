@@ -1,0 +1,5 @@
+# Wikipedia, every language.
+wikipedia.org                               # articles, search, formulas
+thumb.wikimedia.org                         # pictures in articles
+upload.wikimedia.org                        # full-size pictures, sound, video
+maps.wikimedia.org                          # maps
