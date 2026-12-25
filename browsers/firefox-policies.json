@@ -1,0 +1,9 @@
+{
+  "policies": {
+    "DisablePrivateBrowsing": true,
+    "DNSOverHTTPS": {
+      "Enabled": false,
+      "Locked": true
+    }
+  }
+}
