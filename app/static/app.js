@@ -15,18 +15,72 @@ const otherThan = id => [state.default, ...modes()].find(m => m !== id);
 // Buttons side by side: up to three in a row, and four as two rows of two.
 const across = n => n === 4 ? 2 : Math.min(n, 3);
 
-const api = window.modesApi || (async (path, body) => {
+const send = window.modesApi || (async (path, body) => {
   let reply;
   try {
-    reply = await fetch(`/api/${path}`, body && {
-      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-  } catch {
-    throw Object.assign(new Error("This phone cannot reach the app. Is it on the home Wi-Fi?"), {status: 0});
+    reply = await fetch(`/api/${path}`, {signal: AbortSignal.timeout(20000), ...body && {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}});
+  } catch (error) {
+    throw Object.assign(new Error(error.name === "TimeoutError" ? "The app did not answer within 20 seconds. Its machine may be busy."
+      : "Cannot reach the app. Check that this device is on the home Wi-Fi. If it is, the app's machine may be off or starting."), {status: 0});
   }
-  const data = await reply.json().catch(() => ({error: "The app sent something unexpected"}));
+  const data = await reply.json().catch(() => ({error: `The app sent something unexpected (${reply.status}). Open this page again.`}));
   if (!reply.ok) throw Object.assign(new Error(data.error), {status: reply.status});
   return data;
 });
+
+// A button whose tap asks the app for something shows its new state at once and that
+// it is at work until the answer is there, and ignores more taps.
+let tapped = null, working = 0;
+document.addEventListener("click", e => {
+  tapped = e.target.closest("button");
+  if (tapped?.classList.contains("busy")) {
+    tapped = null;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+  setTimeout(() => { tapped = null; });
+}, true);
+
+// Show what a tapped switch or profile will be. Returns how to take that back.
+function foresee(button) {
+  const group = button.closest("dialog") ? [] : button.dataset.set ? [...button.parentNode.children]
+    : button.getAttribute("role") === "switch" ? [button] : [];
+  const before = group.map(b => [b, b.className, b.getAttribute("aria-pressed"), b.getAttribute("aria-checked")]);
+  for (const b of group) {
+    if (b.dataset.set) {
+      b.classList.toggle("on", b === button);
+      b.setAttribute("aria-pressed", b === button);
+    } else b.setAttribute("aria-checked", b.getAttribute("aria-checked") !== "true");
+  }
+  return () => before.forEach(([b, look, pressed, checked]) => {
+    b.className = look;
+    if (pressed) b.setAttribute("aria-pressed", pressed);
+    if (checked) b.setAttribute("aria-checked", checked);
+  });
+}
+
+async function api(path, body) {
+  const button = tapped;
+  if (!button) return send(path, body);
+  tapped = null;
+  working++;
+  const takeBack = foresee(button);
+  button.classList.add("busy");
+  button.setAttribute("aria-busy", "true");
+  const late = setTimeout(() => toast("Still working on it"), 2500);
+  try {
+    return await send(path, body);
+  } catch (error) {
+    takeBack();
+    throw error;
+  } finally {
+    clearTimeout(late);
+    working--;
+    button.classList.remove("busy");
+    button.removeAttribute("aria-busy");
+  }
+}
 
 // Words
 
@@ -112,6 +166,7 @@ function show(next) {
   // The app was updated: open the page again, unless something is being edited.
   if (state && next.version !== state.version && !open) return location.reload();
   state = {...next, version: state?.version || next.version};
+  $("loading").hidden = true;
   $("login").hidden = true;
   $("app").hidden = false;
   draw();
@@ -121,6 +176,7 @@ function show(next) {
 function toast(text, label, action) {
   clearTimeout(toastTimer);
   const box = $("toast");
+  if ($("sheet").open) $("sheet").append(box);  // an open sheet covers all that is outside it
   box.innerHTML = `<span>${esc(text)}</span>${label ? `<button>${esc(label)}</button>` : ""}`;
   if (label) box.querySelector("button").onclick = () => { box.innerHTML = ""; action(); };
   else box.style.paddingRight = "20px";
@@ -128,9 +184,12 @@ function toast(text, label, action) {
   toastTimer = setTimeout(() => { box.innerHTML = ""; }, label ? 7000 : 4500);
 }
 
-function failed(error) {
+// An error stays until it is read. `again` repeats what failed, where that may help.
+function failed(error, again) {
   if (error.status === 401 && !$("app").hidden) return askLogin();
-  toast(error.message);
+  const retry = again && (!error.status || error.status >= 500);
+  toast(error.message, retry ? "Try again" : "OK", retry ? again : () => {});
+  clearTimeout(toastTimer);
 }
 
 let acts = 0;  // a refresh that was asked for before an action is out of date after it
@@ -144,7 +203,7 @@ async function act(path, body, done) {
     done?.();
     return true;
   } catch (error) {
-    failed(error);
+    failed(error, () => act(path, body, done));
     return false;
   }
 }
@@ -172,7 +231,7 @@ function sheet(title, html, extra = {}) {
   $("sheet").scrollTop = 0;
 }
 const closeSheet = () => $("sheet").close();
-$("sheet").addEventListener("close", () => { const was = open; open = null; was?.closed?.(); });
+$("sheet").addEventListener("close", () => { document.body.append($("toast")); const was = open; open = null; was?.closed?.(); });
 $("sheet").addEventListener("click", e => {
   if (e.target === $("sheet") || e.target.closest("[data-close]")) closeSheet();
 });
@@ -542,7 +601,7 @@ async function explainSheet() {
   try {
     facts = await api("explain");
   } catch (error) {
-    return failed(error);
+    return failed(error, explainSheet);
   }
   const off = !facts.protection ? `AdGuard's protection is off. Until it is on again, everything opens in every profile${facts.upstream.blocks ? `, except what ${facts.upstream.name} blocks` : ""}.`
     : !facts.filtering ? "AdGuard's filtering is off. Until it is on again, no profile's list of sites works, and nothing is blocked by a list." : "";
@@ -568,7 +627,7 @@ async function updateSheet() {
   try {
     now = (await api("updates")).updates;
   } catch (error) {
-    return failed(error);
+    return failed(error, updateSheet);
   }
   const start = now.installed.hash;
   const day = at => new Date(at * 1000).toLocaleDateString([], {day: "numeric", month: "short", year: "numeric"});
@@ -638,6 +697,7 @@ function askLogin() {
   state = null;
   drawn = "";
   $("app").hidden = true;
+  $("loading").hidden = true;
   $("login").hidden = false;
 }
 
@@ -656,14 +716,14 @@ $("login").onsubmit = async e => {
 let next = 0;
 async function refresh() {
   clearTimeout(next);
-  if (!document.hidden && $("login").hidden) {
+  if (!document.hidden && $("login").hidden && !working) {
     try {
       const before = acts, now = await api("state");
       if (before === acts) show(now);
     } catch (error) {
       if (error.status === 401) askLogin();
-      else if (state) { state.problems = [error.message]; draw(); }
-      else toast(error.message);
+      else if (state) { state.problems = [`${error.message} What you see below may be out of date.`]; draw(); }
+      else $("loading").textContent = `${error.message} Trying again`;
     }
   }
   next = setTimeout(refresh, state?.pairing ? 1500 : 10000);
@@ -671,5 +731,6 @@ async function refresh() {
 const said = sessionStorage.getItem("said");
 sessionStorage.removeItem("said");
 if (said) toast(said);
+document.addEventListener("touchstart", () => {}, {passive: true});  // without one, Safari shows no :active
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 refresh();

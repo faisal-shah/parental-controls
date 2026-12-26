@@ -52,6 +52,13 @@ def check(what: str, ok: bool, detail: object = "") -> None:
 class Broken(server.AdGuard):
     """AdGuard, one of whose calls goes wrong."""
     at, lost, away, count = None, False, False, 0
+    kept = ""
+
+    def log_in(self) -> None:  # once for all: it takes seconds
+        if not Broken.kept:
+            super().log_in()
+            Broken.kept = self.session
+        self.session = Broken.kept
 
     def call(self, path: str, body: dict | None = None):
         self.count += 1
@@ -63,8 +70,7 @@ class Broken(server.AdGuard):
 
 
 def config(test: agh.TestAGH, folder: Path) -> server.Config:
-    user, password = agh.base64.b64decode(test._auth).decode().split(":", 1)
-    return server.Config(f"http://127.0.0.1:{test.http_port}", user, password, ipaddress.IPv4Address("127.0.0.5"),
+    return server.Config(f"http://127.0.0.1:{test.http_port}", test.user, test.password, ipaddress.IPv4Address("127.0.0.5"),
                          ipaddress.IPv4Network("127.0.1.0/24"), "x" * 8, folder / "modes.json", "127.0.0.1", 80,
                          "setup.home.arpa", profiles.FILE, folder / "none", None)
 
@@ -319,11 +325,38 @@ def days(seed: int) -> None:
     check("16,000 steps: outside a period, the profile last chosen outside one", not bad, bad)
 
 
+def login(test: agh.TestAGH, folder: Path) -> None:
+    print("The app's session in AdGuard")
+    adguard = server.AdGuard(config(test, folder))
+    check("the first call logs in", adguard.call("status")["running"])
+    adguard.session = "agh_session=" + "0" * 32
+    check("an ended session is made again", adguard.call("status")["running"])
+    start = time.monotonic()
+    for _ in range(50):
+        adguard.call("clients")
+    check("the password is not checked with each call", time.monotonic() - start < 1, time.monotonic() - start)
+    port = agh.free_port()
+    adguard.url = f"http://127.0.0.1:{port}"
+    try:
+        said = adguard.call("status")
+    except server.UserError as exc:
+        said = str(exc)
+    check("an AdGuard that does not run is said, with its address", said == f"AdGuard at {adguard.url} is not running, though its machine is on", said)
+    adguard.url = f"http://127.0.0.1:{test.http_port}"
+    adguard.session, adguard.login["password"] = "", "wrong"
+    try:
+        said = adguard.call("status")
+    except server.UserError as exc:
+        said = str(exc)
+    check("a wrong password is said", "refused this app's login" in said, said)
+
+
 def main() -> int:
     server.print = lambda *args, **more: None  # the app says each time what is broken
     seed = int(sys.argv[1]) if len(sys.argv) > 1 else random.randrange(10**6)
     days(seed)
     with agh.TestAGH(upstreams=["127.0.0.1:9"]) as test, tempfile.TemporaryDirectory(dir=agh.STATE) as folder:
+        login(test, Path(folder))
         real = server.time.time
         try:
             interruptions(test, Path(folder))

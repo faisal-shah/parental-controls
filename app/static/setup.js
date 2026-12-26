@@ -28,16 +28,20 @@ function draw(device) {
 
 async function send(e) {
   e.preventDefault();
-  const error = page.querySelector(".error");
+  const error = page.querySelector(".error"), button = page.querySelector("button");
+  if (button.classList.contains("busy")) return;
   error.textContent = "";
+  button.classList.add("busy");
   try {
     const reply = await fetch("/api/claim", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({code: page.querySelector("input").value})});
     const data = await reply.json();
     if (!reply.ok) throw new Error(data.error);
-    look();
+    await look();
   } catch (problem) {
-    error.textContent = problem instanceof TypeError ? "Cannot reach the app" : problem.message;
+    error.textContent = problem instanceof TypeError ? "Cannot reach the app. Check that this device is on the children's Wi-Fi, then send the code again." : problem.message;
+  } finally {
+    button.classList.remove("busy");
   }
 }
 

@@ -45,6 +45,13 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
   people read in the app.
 - The app uses the standard library only and must run on Python 3.11.
 - The app is used mostly on phones: check 320 and 390 px, light and dark.
+- Every button shows its new state at once, that it is at work until the answer is
+  there, and goes back with a reason if it fails: `api()` in `app.js` does this for
+  each tap. A page that waits for its first data says so.
+- An error says what failed, whether anything was changed, and what to do. It stays
+  until it is read, and offers to try again where that can help.
+- AdGuard may take seconds to check a password. Use its session, never the password
+  with each call; the lab's AdGuard is as slow on purpose.
 - A device's "mode" in the code is the id of its profile. On screen say profile.
 - A schedule acts once per change. Never make it enforce one.
 - Site logins come from the environment (`IEW_USER`, `IEW_PASS`).

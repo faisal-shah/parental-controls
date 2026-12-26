@@ -6,7 +6,6 @@ loads the whitelist under test as its own filter list, the way it is used for re
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os
@@ -41,6 +40,9 @@ FILTER_URL = "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.tx
 # DoH, because a home router may redirect plain port 53 to its own DNS server.
 UPSTREAMS = ["https://1.1.1.3/dns-query", "https://1.0.0.3/dns-query"]
 WHITELIST_ID = 1000001
+# AdGuard then takes seconds to check the password, as one at home may. With a cheap
+# hash, an app that has it checked with every call would pass for a fast one.
+HASH_COST = 15
 
 
 def install() -> tuple[Path, Path]:
@@ -130,9 +132,8 @@ class TestAGH:
             whitelist_path.write_text(self.whitelist)
             (filters / f"{WHITELIST_ID}.txt").write_text(self.whitelist)
         self.http_port, self.dns_port = free_port(), free_port()
-        password = secrets.token_urlsafe(24)
-        self._auth = base64.b64encode(f"lab:{password}".encode()).decode()
-        pw_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt(4)).decode()
+        self.user, self.password, self._session = "lab", secrets.token_urlsafe(24), ""
+        pw_hash = bcrypt.hashpw(self.password.encode(), bcrypt.gensalt(HASH_COST)).decode()
         conf = self.dir / "AdGuardHome.yaml"
         # JSON is valid YAML.
         conf.write_text(json.dumps(config(self.http_port, self.dns_port, pw_hash,
@@ -167,13 +168,16 @@ class TestAGH:
 
     def api(self, path: str, body: dict | None = None, method: str | None = None) -> dict | None:
         """GET, or POST when a body is given, unless `method` says otherwise."""
+        if not self._session and path != "login":
+            self.api("login", {"name": self.user, "password": self.password})
         req = urllib.request.Request(
             f"http://127.0.0.1:{self.http_port}/control/{path}",
             data=None if body is None else json.dumps(body).encode(),
-            headers={"Authorization": f"Basic {self._auth}",
-                     "Content-Type": "application/json"}, method=method)
+            headers={"Cookie": self._session, "Content-Type": "application/json"}, method=method)
         with urllib.request.urlopen(req, timeout=20) as r:
             reply = r.read()
+            if path == "login":
+                self._session = r.headers["Set-Cookie"].partition(";")[0]
         return json.loads(reply) if reply.startswith((b"{", b"[")) else None
 
     def query(self, name: str, rtype: str = "A") -> dns.message.Message:

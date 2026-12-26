@@ -58,6 +58,7 @@ OTHER_PROFILES = {"default": "homework", "profiles": [
      "block_sites": ["wikipedia.org"]},
     {"id": "night", "name": "Night", "says": "Nothing opens.", "color": "#1d2b53", "picture": "moon", "only": []}]}
 failures = 0
+FIRST_ROUND = 4  # seconds from a start until the app has logged in to AdGuard and repaired it
 
 
 def check(what: str, ok: bool, detail: object = "") -> None:
@@ -76,10 +77,9 @@ class App:
         self.start()
 
     def start(self) -> None:
-        user, password = agh.base64.b64decode(self.server._auth).decode().split(":", 1)
         env = {"PATH": "/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "STATE_DIRECTORY": str(self.state),
-               "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": user,
-               "ADGUARD_PASSWORD": password, "ROUTER_IP": ROUTER, "CHILDREN_NET": "127.0.1.0/24",
+               "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": self.server.user,
+               "ADGUARD_PASSWORD": self.server.password, "ROUTER_IP": ROUTER, "CHILDREN_NET": "127.0.1.0/24",
                "MODES_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
                "RUNTIME_DIRECTORY": str(self.state), "MODES_UPDATE_STATUS": str(self.state / "status.json"), "MODES_PORT": str(self.port)}
         self.proc = subprocess.Popen(["setpriv", "--pdeathsig", "TERM", "/usr/bin/python3", str(APP)],
@@ -250,7 +250,7 @@ def run(server: agh.TestAGH, app: App) -> None:
         saved["devices"][0]["since"] -= 86400
         file.write_text(json.dumps(saved))
         app.start()
-        time.sleep(1.5)
+        time.sleep(FIRST_ROUND)
 
     restart(schedules_on=False)
     expect(server, "a missed change with all schedules off", IPAD[1], "study")
@@ -324,7 +324,7 @@ def run(server: agh.TestAGH, app: App) -> None:
     server.api("protection", {"enabled": False})
     app.stop()
     app.start()
-    time.sleep(1.5)
+    time.sleep(FIRST_ROUND)
     check("AdGuard's protection switched off is reported",
           app.call("/api/state")[1]["problems"] == [server_app.PROTECTION_OFF])
     switch = lambda: app.call("/api/state")[1]["protection"]
@@ -342,7 +342,7 @@ def run(server: agh.TestAGH, app: App) -> None:
     time.sleep(1.5)
     app.stop()
     app.start()
-    time.sleep(1.5)
+    time.sleep(FIRST_ROUND)
     check("when AdGuard has switched it on again, the app shows it", switch() == {"on": True, "until": None} and not app.call("/api/state")[1]["problems"], switch())
     for wrong in ({"on": False, "minutes": 0}, {"on": False, "minutes": 5000}, {"on": True, "minutes": 5}, {}):
         check(f"refused: {wrong}", app.call("/api/protection", wrong)[0] == 400 and switch()["on"])
@@ -350,6 +350,22 @@ def run(server: agh.TestAGH, app: App) -> None:
     app.call("/api/devices/remove", {"mac": ipad})
     left = {c["name"] for c in server.api("clients")["clients"]}
     check("removing a device removes only its client", names - left == {"Red iPad"} and "Printer" in left, left)
+
+
+def speed(app: App) -> None:
+    """Longer than the 30 seconds between two of the app's own repairs."""
+    print("Speed")
+    slowest, end, turn = 0.0, time.monotonic() + 35, 0
+    while time.monotonic() < end:
+        for path, body in (("/api/modes", {"changes": [{"mac": "others", "mode": ("study", "adguard")[turn % 2]}]}), ("/api/state", None),
+                           ("/api/explain", None)):
+            start = time.monotonic()
+            app.call(path, body)
+            slowest = max(slowest, time.monotonic() - start)
+        turn += 1
+        time.sleep(0.2)
+    app.call("/api/modes", {"changes": [{"mac": "others", "mode": "adguard"}]})
+    check("every answer comes within half a second", slowest < 0.5, f"{slowest:.2f} s")
 
 
 def trouble(server: agh.TestAGH, app: App) -> None:
@@ -366,7 +382,7 @@ def trouble(server: agh.TestAGH, app: App) -> None:
     def problems() -> str:
         app.stop()
         app.start()
-        time.sleep(1.5)
+        time.sleep(FIRST_ROUND)
         return " ".join(app.call("/api/state")[1]["problems"])
 
     mode("others", "adguard")
@@ -418,13 +434,13 @@ def trouble(server: agh.TestAGH, app: App) -> None:
                                               key=lambda c: c["at"])}
     state.write_text(json.dumps(data))
     app.start()
-    time.sleep(1.5)
+    time.sleep(FIRST_ROUND)
     check("a time from a clock that was ahead is corrected", json.loads(state.read_text())["devices"][0]["since"] <= time.time())
     app.stop()
     data["devices"][0]["since"] = int(time.time()) - 3600
     state.write_text(json.dumps(data))
     app.start()
-    time.sleep(1.5)
+    time.sleep(FIRST_ROUND)
     app.call("/api/schedules", {"on": False})
     now = app.call("/api/schedules", {"on": True})[1]["devices"][0]
     check("schedules off and on within a period: it still ends", now["mode"] == "adguard-off" and now["next"] and now["next"]["mode"] == "study", now)
@@ -462,7 +478,7 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     def problems() -> str:
         app.stop()
         app.start()
-        time.sleep(1.5)
+        time.sleep(FIRST_ROUND)
         return " ".join(app.call("/api/state")[1]["problems"])
 
     def settled(name: str, source: str, want: str) -> bool:
@@ -564,7 +580,7 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     data["hosts_at"] = int(time.time()) + 90_000  # so this clock is a day behind
     file.write_text(json.dumps(data))
     app.start()
-    time.sleep(1.5)
+    time.sleep(FIRST_ROUND)
     now = app.call("/api/state")[1]
     kept = json.loads(file.read_text())["devices"]
     check("nothing scheduled happens by it", next(d for d in now["devices"] if d["name"] == "Tablet")["mode"] == "study"
@@ -575,7 +591,7 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     data["schedule"] = [{"at": 60, "mode": "night"}, {"at": 300, "mode": None}]
     file.write_text(json.dumps(data))
     app.start()
-    time.sleep(1.5)
+    time.sleep(FIRST_ROUND)
     said = " ".join(app.call("/api/state")[1]["problems"])
     check("a scheduled profile that this version lacks is named", "no profile night" in said, said)
     check("also after another restart", "no profile night" in problems())
@@ -666,11 +682,11 @@ def update_shots(app: App, status: dict, page: object, shot: object) -> None:
     shot("phone-about-back")
     check("going back needs a second tap", not request.exists())
     page.click(".main[data-to]")
-    page.wait_for_selector(".wait")
+    page.wait_for_selector("#sheet .wait")
     check("the button asks for the newest", json.loads(request.read_text())["hash"] == status["newer"][0]["hash"])
     file.write_text(json.dumps(status | {"doing": {"number": 59, "since": time.time()}}))
     request.unlink()
-    page.wait_for_selector(".wait:has-text('Installing version 59')")
+    page.wait_for_selector("#sheet .wait:has-text('Installing version 59')")
     shot("phone-about-busy")
     app.stop()
     file.write_text(json.dumps(status | {"installed": status["newer"][0], "newer": [], "earlier": [status["installed"], *status["earlier"]],
@@ -678,7 +694,8 @@ def update_shots(app: App, status: dict, page: object, shot: object) -> None:
     page.wait_for_timeout(1500)
     app.start()
     page.wait_for_selector("#toast:has-text('Updated to version 59')", timeout=15000)
-    check("the page reloads by itself after an update", page.inner_text("#about") == "Version 59")
+    page.wait_for_selector("#about:has-text('Version 59')")
+    check("the page reloads by itself after an update", page.locator("#loading").is_hidden())
     page.click("#about")
     page.wait_for_selector(".now")
     shot("phone-about-new")
@@ -740,7 +757,7 @@ def use_profiles(app: App, data: dict) -> None:
     if app.proc.poll() is None:
         app.stop()
     app.start()
-    time.sleep(1.5)
+    time.sleep(FIRST_ROUND)
 
 
 def other_shots(app: App, folder: Path) -> None:
@@ -802,7 +819,7 @@ def shots(app: App, folder: Path, status: dict) -> None:
                                     has_touch=True, is_mobile=True)
         page = phone.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
-        page.on("console", lambda m: m.type == "error" and "401" not in m.text
+        page.on("console", lambda m: m.type == "error" and not re.search("401|502|ERR_FAILED", m.text)
                 and "CONNECTION_REFUSED" not in m.text and errors.append(m.text))
 
         def shot(name: str) -> None:
@@ -873,10 +890,44 @@ def shots(app: App, folder: Path, status: dict) -> None:
         day = next(d for d in app.call("/api/state")[1]["devices"] if d["mode"] == "adguard")["day"]
         check("the device's day joins both schedules", day == [
             {"at": 420, "mode": None}, {"at": 900, "mode": "study"}, {"at": 945, "mode": None}, {"at": 1260, "mode": "study"}], day)
+        asked: list[str] = []
+
+        def slowly(route: object) -> None:
+            asked.append(route.request.url)
+            page.wait_for_timeout(3000)
+            route.continue_()
+
+        page.route("**/api/schedules", slowly)
+        page.evaluate("for (let i = 0; i < 3; i++) document.getElementById('schedules').click()")
+        page.wait_for_selector("#schedules.busy[aria-checked=false]")
+        shot("phone-tapped")
+        page.wait_for_selector("#toast:has-text('Still working')")
+        shot("phone-busy")
+        page.wait_for_selector("#schedules:not(.busy)[aria-checked=false]")
+        check("more taps on a button at work do nothing", len(asked) == 1, len(asked))
+        page.unroute("**/api/schedules")
+        page.route("**/api/modes", lambda route: route.fulfill(status=502, json={"error": "AdGuard is not answering"}))
+        page.click(".device[data-mode=adguard-off] [data-mode=study]")
+        page.wait_for_selector("#toast:has-text('not answering')")
+        page.wait_for_timeout(5000)
+        shot("phone-failed")
+        check("a switch that failed goes back", page.locator(".device[data-mode=adguard-off] .pick .on").inner_text() == "AdGuard off")
+        page.unroute("**/api/modes")
+        page.click("#toast button:has-text('Try again')")
+        page.wait_for_selector("#toast:has-text('Pixel: Study')")
+        page.click("#toast button:has-text('Undo')")
+        page.wait_for_selector(".device[data-mode=adguard-off]")
+        page.click("#schedules")
+        page.wait_for_selector("#schedules[aria-checked=true]")
         page.click(".device[data-mode=adguard-off] .when")
         page.click("[data-m='60']")
         shot("phone-timer")
+        page.route("**/api/modes", lambda route: route.abort())
         page.click("#start")
+        page.wait_for_selector("#sheet #toast:has-text('Cannot reach the app')")
+        shot("phone-timer-failed")
+        page.unroute("**/api/modes")
+        page.click("#toast button:has-text('Try again')")
         page.wait_for_selector(".device[data-mode=adguard-off] .when:has-text('Until')")
         page.evaluate("document.getElementById('toast').innerHTML = ''; scrollTo(0, 0)")
         shot("phone-home")
@@ -953,6 +1004,7 @@ def main() -> int:
         app = App(server, Path(state))
         try:
             run(server, app)
+            speed(app)
             trouble(server, app)
             round_four(server, app)
             status = updates(app)

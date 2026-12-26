@@ -16,7 +16,6 @@ Needs Python 3.11 or later and nothing else.
 
 from __future__ import annotations
 
-import base64
 import contextlib
 import copy
 import hashlib
@@ -181,27 +180,48 @@ def step(mode: str, resume: str | None, change: str | None) -> tuple[str, str | 
 
 
 class AdGuard:
+    """AdGuard's API. It logs in once and keeps the session: AdGuard may take seconds
+    to check a password, depending on how it was hashed, and would do so for each call."""
+
     def __init__(self, config: Config):
         self.url = config.adguard_url
-        login = f"{config.adguard_user}:{config.adguard_password}".encode()
-        self.auth = "Basic " + base64.b64encode(login).decode()
+        self.login = {"name": config.adguard_user, "password": config.adguard_password}
+        self.session = ""
 
-    def call(self, path: str, body: dict | None = None):
-        request = urllib.request.Request(
+    def open(self, path: str, body: dict | None, timeout: int):
+        return urllib.request.urlopen(urllib.request.Request(
             f"{self.url}/control/{path}",
             data=None if body is None else json.dumps(body).encode(),
-            headers={"Authorization": self.auth, "Content-Type": "application/json"})
+            headers={"Cookie": self.session, "Content-Type": "application/json"}), timeout=timeout)
+
+    def log_in(self) -> None:
         try:
-            with urllib.request.urlopen(request, timeout=5) as reply:
+            with self.open("login", self.login, 15) as reply:
+                self.session = (reply.headers["Set-Cookie"] or "").partition(";")[0]
+        except urllib.error.HTTPError as exc:
+            raise UserError("AdGuard refused this app's login. If the name and password in /etc/modes.env are right, "
+                            "wait 15 minutes: AdGuard locks out after five wrong tries", HTTPStatus.BAD_GATEWAY) from exc
+
+    def call(self, path: str, body: dict | None = None):
+        try:
+            try:
+                reply = self.open(path, body, 5)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (401, 403):
+                    raise
+                self.log_in()  # no session yet, or AdGuard ended it
+                reply = self.open(path, body, 5)
+            with reply:
                 data = reply.read()
         except urllib.error.HTTPError as exc:
             detail = exc.read(300).decode(errors="replace").strip()
-            if exc.code in (401, 403):
-                raise UserError("AdGuard refused this app's login. If the name and password in /etc/modes.env are right, "
-                                "wait 15 minutes: AdGuard locks out after five wrong tries", HTTPStatus.BAD_GATEWAY) from exc
-            raise Refused(f"AdGuard: {detail}", HTTPStatus.BAD_GATEWAY) from exc
+            raise Refused(f"AdGuard refused this: {detail}", HTTPStatus.BAD_GATEWAY) from exc
         except OSError as exc:
-            raise UserError("AdGuard is not answering", HTTPStatus.BAD_GATEWAY) from exc
+            reason = getattr(exc, "reason", exc)
+            what = ("takes too long to answer" if isinstance(reason, TimeoutError)
+                    else "is not running, though its machine is on" if isinstance(reason, ConnectionRefusedError)
+                    else f"cannot be reached: {getattr(reason, 'strerror', None) or reason}")
+            raise UserError(f"AdGuard at {self.url} {what}", HTTPStatus.BAD_GATEWAY) from exc
         return json.loads(data) if data[:1] in (b"{", b"[") else None
 
     def house(self) -> dict:
@@ -296,13 +316,15 @@ class Modes:
                 if new := self.in_conflict().keys() - known.keys():
                     raise UserError(self.in_conflict()[min(new)])
                 self.save()
-            except Exception:
+            except Exception as exc:
                 # What was already added to AdGuard is ours to take out again.
                 before["managed"] = sorted({*before["managed"], *self.state["managed"]})
                 self.state = before
                 with contextlib.suppress(UserError, OSError):
                     self.sync()
                     self.save()
+                if isinstance(exc, UserError) and exc.status == HTTPStatus.BAD_GATEWAY:
+                    raise UserError(f"{exc}. Nothing was changed.", exc.status) from exc
                 raise
 
     def in_conflict(self) -> dict[str, str]:
@@ -322,7 +344,7 @@ class Modes:
             return self.state["others"]
         if device := self.device(mac):
             return device
-        raise UserError("That device is no longer in the list", HTTPStatus.NOT_FOUND)
+        raise UserError("That device is no longer in the list. It may have been removed on another phone.", HTTPStatus.NOT_FOUND)
 
     def addresses(self) -> dict[str, list[str]]:
         """MAC -> IPv4 addresses in the children's network. An address that two
@@ -778,7 +800,7 @@ class Modes:
                 device = self.known_device(item.get("mac"))
                 mode, then = item.get("mode"), item.get("then")
                 if mode not in self.profiles or then not in (None, *self.profiles):
-                    raise UserError("unknown mode")
+                    raise UserError("That profile is no longer there. Open this page again.")
                 until = None
                 if item.get("minutes") is not None:
                     until = time.time() + 60 * float(item["minutes"])
@@ -841,10 +863,10 @@ class Modes:
             elif mac in self.state["hosts"]:
                 mode = data.get("mode", self.default)
                 if mode not in self.profiles:
-                    raise UserError("unknown mode")
+                    raise UserError("That profile is no longer there. Open this page again.")
                 self.state["devices"].append(new_entry(mac, name, mode))
             else:
-                raise UserError("The router does not know that device", HTTPStatus.NOT_FOUND)
+                raise UserError("The router's list does not have that device now. Connect it to the children's Wi-Fi and try again in a minute.", HTTPStatus.NOT_FOUND)
         if self.pairing and self.pairing["mac"] == mac:
             self.pairing = None
 
@@ -945,7 +967,7 @@ class Modes:
         if not now:
             raise UserError("This app was not installed with install.sh, so it cannot update itself")
         if now["busy"]:
-            raise UserError("The updater is still busy", HTTPStatus.CONFLICT)
+            raise UserError("The updater is still busy. Try again in a minute.", HTTPStatus.CONFLICT)
         wanted = {"check": {}, "auto": {"on": bool(data.get("on"))}, "to": {"hash": str(data.get("hash"))}}
         if data.get("do") not in wanted:
             raise UserError("no such request")
@@ -1066,10 +1088,10 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True  # the browser went away
         except OSError as exc:
             print(f"{self.path}: {exc!r}", file=sys.stderr, flush=True)
-            self.reply({"error": f"The app could not save that: {exc.strerror}"}, 500)
+            self.reply({"error": f"The app could not save that: {exc.strerror}. Nothing was changed."}, 500)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             print(f"{self.path}: {exc!r}", file=sys.stderr, flush=True)
-            self.reply({"error": "That request does not make sense"}, 400)
+            self.reply({"error": f"This page and the app do not fit together. Open the page again. The app says: {exc!r}"}, 400)
 
     def do_GET(self) -> None:
         self.guarded(self.get)
