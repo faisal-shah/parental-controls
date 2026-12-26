@@ -7,6 +7,7 @@ Machines run from a read-only OpenWrt image; their changes vanish when they stop
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import re
@@ -112,7 +113,16 @@ class VM:
                     return data
         raise TimeoutError(f"{self.name}: no {pattern!r} in:\n{data[-1500:]}")
 
+    def power_cut(self) -> None:
+        """Start again at once, with what had reached the disk."""
+        self.sock.sendall(b"echo b >/proc/sysrq-trigger\n")
+        self._log_in()
+
     def _boot(self) -> None:
+        self._log_in()
+        self.run("tar xf /dev/vdb -C /", 90)
+
+    def _log_in(self) -> None:
         self._read_until("Please press Enter to activate", 90)
         for _ in range(30):  # the console may not listen yet
             self.sock.sendall(b"\n")
@@ -123,21 +133,24 @@ class VM:
                 continue
         self.sock.sendall(b"dmesg -n 1; PS1=; PS2=\n")
         time.sleep(0.5)
+        for _ in range(10):  # kernel messages may still break up what is typed
+            with contextlib.suppress(IndexError, TimeoutError):
+                if self.run("echo ready", 10) == "ready":
+                    break
         # First-boot scripts and the network must have settled.
         self.run("while [ -n \"$(ls /etc/uci-defaults 2>/dev/null)\" ]; do sleep 1; done; "
-                 "ubus -t 60 wait_for network.interface.loopback; sleep 3; "
-                 "tar xf /dev/vdb -C /", 90)
+                 "ubus -t 60 wait_for network.interface.loopback; sleep 3", 90)
 
     def run(self, command: str, timeout: float = 60) -> str:
         """Run a shell command and return what it printed."""
-        mark = secrets.token_hex(6)
-        line = f"{{ {command}\n}} 2>&1 </dev/null; echo {mark[:6]}''{mark[6:]}\n".encode()
+        # The console repeats what is typed, and the kernel may write in between. So
+        # the output is what stands between two marks, which are typed in two halves.
+        begin, end = secrets.token_hex(6), secrets.token_hex(6)
+        line = f"echo {begin[:6]}''{begin[6:]}; {{ {command}\n}} 2>&1 </dev/null; echo {end[:6]}''{end[6:]}\n".encode()
         for i in range(0, len(line), 64):  # the emulated serial port overruns
             self.sock.sendall(line[i:i + 64])
             time.sleep(0.01)
-        out = self._read_until(mark, timeout).split(mark)[0]
-        # The console repeats the command first.
-        return out.rsplit(f"''{mark[6:]}", 1)[1].replace("\r", "").strip()
+        return self._read_until(end, timeout).split(end)[0].split(begin)[1].replace("\r", "").strip()
 
     def stop(self) -> None:
         self.proc.kill()
