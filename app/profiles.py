@@ -43,6 +43,10 @@ def whitelist(domains: Iterable[str], devices: str) -> list[str]:
     An entry includes its subdomains, so listing google.com would open every
     Google service. When www.google.com is listed, a second rule answers the
     bare name alone with Google's safe search address.
+
+    $important keeps an allow rule in AdGuard, such as one for a site that its ad
+    list breaks, from opening that site here. An allow rule with $important, which
+    AdGuard's Unblock button writes, and AdGuard's allowlists still win.
     """
     listed = set(domains)
 
@@ -51,7 +55,7 @@ def whitelist(domains: Iterable[str], devices: str) -> list[str]:
         return any(".".join(labels[i:]) in listed for i in range(1, len(labels)))
 
     names = "|".join(sorted(d for d in listed if not covered(d)))
-    rules = [f"*${devices},{f'denyallow={names},' if names else ''}dnstype=~CNAME"]
+    rules = [f"*${devices},{f'denyallow={names},' if names else ''}dnstype=~CNAME,important"]
     if "www.google.com" in listed:
         rules.append(f"|google.com^${devices},dnsrewrite=NOERROR;CNAME;forcesafesearch.google.com")
     return rules
@@ -92,11 +96,11 @@ class Profile:
 
     def rules(self, tag: str, services: dict[str, list[str]]) -> list[str]:
         """Its AdGuard rules, for devices with `tag`. `services` has AdGuard's own
-        rules for each service it knows."""
+        rules for each service it knows. All have $important, see whitelist()."""
         devices = f"ctag={tag}"
         rules = [] if self.only is None else whitelist((d for s in self.only for d in s.domains), devices)
-        rules += [f"||{domain}^${devices}" for domain in self.block_sites]
-        rules += [f"{rule}{',' if '$' in rule else '$'}{devices}"
+        rules += [f"||{domain}^${devices},important" for domain in self.block_sites]
+        rules += [f"{rule}{',' if '$' in rule else '$'}{devices},important"
                   for service in self.block_services for rule in services.get(service, [])]
         return rules
 

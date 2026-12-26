@@ -1,0 +1,18 @@
+# Connection and clock checks
+# Not sites to visit. Without them a device may say "No internet" or leave the
+# Wi-Fi for mobile data, and its clock drifts until secure sites stop opening.
+# Android's and ChromeOS's own checks use www.google.com and gstatic.com names,
+# which are in the Google lists.
+captive.apple.com                           # iPhone, iPad, Mac, Apple TV: is there internet
+time.apple.com                              # clock
+time-ios.apple.com
+time-macos.apple.com
+connectivitycheck.gstatic.com               # Android, ChromeOS: is there internet
+time.android.com                            # clock
+android.pool.ntp.org                        # clock, older Android
+www.msftconnecttest.com                     # Windows: is there internet
+ipv6.msftconnecttest.com
+dns.msftncsi.com
+time.windows.com                            # clock
+connectivity-check.ubuntu.com               # Ubuntu: is there internet
+ntp.ubuntu.com                              # clock

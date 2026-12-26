@@ -1,10 +1,10 @@
 "use strict";
 // The page a device opens for itself: enter the code, or see its profile.
 const page = document.getElementById("page");
-let sent = false, last = "";
+let last = "";
 
 function draw(device) {
-  const key = JSON.stringify([device, sent]);
+  const key = JSON.stringify(device);
   if (key === last) return;
   last = key;
   page.className = "setup";
@@ -16,7 +16,7 @@ function draw(device) {
     const end = device.next && new Date(device.next.at * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
     page.innerHTML = `${art(profile)}<h1>${esc(profile.name)}</h1><p>${esc(profile.says)}</p>
       ${end ? `<p>Until ${end}, then ${esc(device.next.name)}.</p>` : ""}<p>${esc(device.name)}</p>`;
-  } else if (sent) {
+  } else if (device.waiting) {
     page.innerHTML = "<h1>Got it</h1><p>Now finish on the parent's phone. This page changes when it is done.</p>";
   } else {
     page.innerHTML = `<h1>Set up this device</h1><p>Type the code from your parent's phone.</p>
@@ -35,7 +35,6 @@ async function send(e) {
       body: JSON.stringify({code: page.querySelector("input").value})});
     const data = await reply.json();
     if (!reply.ok) throw new Error(data.error);
-    sent = true;
     look();
   } catch (problem) {
     error.textContent = problem instanceof TypeError ? "Cannot reach the app" : problem.message;

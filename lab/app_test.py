@@ -30,10 +30,14 @@ from pathlib import Path
 
 import dns.message
 import dns.query
+import dns.rcode
 
 import agh
 from rule_forms import fake_upstream
 from rules import ROOT
+
+sys.path.insert(0, str(ROOT / "app"))
+import server as server_app
 
 APP = ROOT / "app" / "server.py"
 ROUTER, PASSWORD = "127.0.0.5", "correct horse battery"
@@ -41,15 +45,15 @@ IPAD = ("16:00:00:00:00:01", "127.0.1.11")
 LAPTOP = ("5c:00:00:00:00:02", "127.0.1.12")
 PHONE = ("5c:00:00:00:00:03", "127.0.1.13")
 GAME, SCHOOL, AD = "games.example", "www.khanacademy.org", "ads.doubleclick.net"
-EXPECT = {"study": ("open", "blocked", "blocked"), "kid": ("open", "open", "blocked"),
-          "no-filter": ("open", "open", "open")}
+EXPECT = {"study": ("open", "blocked", "blocked"), "adguard": ("open", "open", "blocked"),
+          "adguard-off": ("open", "open", "open")}
 # Someone else's profiles.json: other names, a site of their own, extra blocks,
 # settings of its own, and one where nothing opens.
 OTHER_PROFILES = {"default": "homework", "profiles": [
     {"id": "homework", "name": "Homework", "says": "One school.", "color": "#5b3fa8", "picture": "book",
      "only": ["wikipedia", {"name": "My school", "domains": ["school.example"]}]},
     {"id": "teen", "name": "<b>Teen</b>", "says": "Most things.", "color": "#7fd1c7", "picture": "kite",
-     "block_sites": ["games.example"], "block_services": ["discord", "tiktok"], "safe_search": False},
+     "block_sites": ["games.example"], "block_services": ["discord", "tiktok", "icloud_private_relay"], "safe_search": False},
     {"id": "strict", "name": "Strict", "says": "House rules and one more site.", "color": "#d9d9d9",
      "block_sites": ["wikipedia.org"]},
     {"id": "night", "name": "Night", "says": "Nothing opens.", "color": "#1d2b53", "picture": "moon", "only": []}]}
@@ -117,11 +121,14 @@ def answer(server: agh.TestAGH, name: str, source: str) -> str:
     reply = dns.query.udp(dns.message.make_query(name, "A"), "127.0.0.1", port=server.dns_port,
                           source=source, timeout=10)
     text = str(reply.answer)
-    return "blocked" if "0.0.0.0" in text else "safe" if "forcesafesearch" in text else "open"
+    return "blocked" if "0.0.0.0" in text or reply.rcode() == dns.rcode.NXDOMAIN else "safe" if "forcesafesearch" in text else "open"
 
 
 def expect(server: agh.TestAGH, who: str, ip: str, mode: str) -> None:
-    got = tuple(answer(server, name, ip) for name in (SCHOOL, GAME, AD))
+    """AdGuard loads changed rules in the background, within a second or two."""
+    until = time.monotonic() + 5
+    while (got := tuple(answer(server, name, ip) for name in (SCHOOL, GAME, AD))) != EXPECT[mode] and time.monotonic() < until:
+        time.sleep(0.1)
     check(f"{who}: {mode}", got == EXPECT[mode], got)
 
 
@@ -142,12 +149,12 @@ def run(server: agh.TestAGH, app: App) -> None:
 
     print("Before anything is set up")
     check("the router's list is taken", app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel")) == 200)
-    until = time.monotonic() + 5  # AdGuard loads new rules in the background
-    while answer(server, GAME, IPAD[1]) == "open" and time.monotonic() < until:
-        time.sleep(0.1)
     state = app.call("/api/state")[1]
     check("the three devices are listed, the router is not", len(state["strangers"]) == 3, state["strangers"])
-    expect(server, "an unknown device", IPAD[1], "study")
+    expect(server, "an unknown device", IPAD[1], "adguard")
+    app.call("/api/modes", {"changes": [{"mac": "others", "mode": "study"}]})
+    expect(server, "an unknown device, Everything else on study", IPAD[1], "study")
+    expect(server, "the router's own lookups then", ROUTER, "adguard")
 
     print("Pairing with a code")
     state = app.call("/api/pairing/start", {})[1]
@@ -155,13 +162,17 @@ def run(server: agh.TestAGH, app: App) -> None:
     wrong = f"{(int(code) + 1) % 10**6:06}"
     check("a wrong code is refused", app.call("/api/claim", {"code": wrong}, IPAD[1])[0] == 400)
     check("a device outside the children's network is refused", app.call("/api/claim", {"code": code})[0] == 400)
+    hidden = app.call("/api/claim", {"code": code}, ROUTER)
+    check("a device that the router hides is told so", hidden[0] == 400 and "router hides" in hidden[1]["error"], hidden)
+    guesses = [app.call("/api/claim", {"code": wrong}, "127.0.1.98")[0] for _ in range(12)]
+    check("one device that guesses is stopped", guesses == [400] * 10 + [429] * 2, guesses)
     check("the right code is taken", app.call("/api/claim", {"code": f"{code[:3]} {code[3:]}"}, IPAD[1])[0] == 200)
     pairing = app.call("/api/state")[1]["pairing"]
     check("the parent's page sees which device it is", (pairing["mac"], pairing["host_name"]) == (IPAD[0], "iPad"), pairing)
-    status, state = app.call("/api/devices/put", {"mac": IPAD[0], "name": "Blue iPad"})
+    status, state = app.call("/api/devices/put", {"mac": IPAD[0], "name": "Blue iPad", "mode": "study"})
     check("the device is added", status == 200 and state["devices"][0]["name"] == "Blue iPad", state)
-    app.call("/api/devices/put", {"mac": LAPTOP[0], "name": "Laptop", "mode": "kid"})
-    expect(server, "a device set up to start on kid", LAPTOP[1], "kid")
+    app.call("/api/devices/put", {"mac": LAPTOP[0], "name": "Laptop", "mode": "adguard"})
+    expect(server, "a device set up to start on AdGuard", LAPTOP[1], "adguard")
     check("the device's own page shows its mode",
           app.call("/api/device", source=IPAD[1])[1] == {"known": True, "name": "Blue iPad", "next": None, "profile": {
               "id": "study", "name": "Study", "says": "A short list of sites, and nothing else.",
@@ -173,7 +184,7 @@ def run(server: agh.TestAGH, app: App) -> None:
 
     ipad, laptop = IPAD[0], LAPTOP[0]
     print("Switching")
-    for a, b in (("study", "no-filter"), ("kid", "study"), ("no-filter", "kid")):
+    for a, b in (("study", "adguard-off"), ("adguard", "study"), ("adguard-off", "adguard")):
         started = time.monotonic()
         app.call("/api/modes", {"changes": [{"mac": ipad, "mode": a}, {"mac": laptop, "mode": b}]})
         spent = time.monotonic() - started
@@ -184,13 +195,13 @@ def run(server: agh.TestAGH, app: App) -> None:
 
     print("Timers")
     app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "study"}]})
-    state = app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "no-filter", "until": time.time() + 3}]})[1]
+    state = app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "adguard-off", "until": time.time() + 3}]})[1]
     check("a timer goes back to the mode before", state["devices"][0]["then"] == "study", state["devices"][0])
-    expect(server, "the iPad during the timer", IPAD[1], "no-filter")
+    expect(server, "the iPad during the timer", IPAD[1], "adguard-off")
     time.sleep(5)
     expect(server, "the iPad after the timer", IPAD[1], "study")
     check("a time in the past is refused",
-          app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "no-filter", "until": 5}]})[0] == 400)
+          app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "adguard-off", "until": 5}]})[0] == 400)
 
     print("Schedules")
     others = "others"
@@ -198,7 +209,7 @@ def run(server: agh.TestAGH, app: App) -> None:
     def mode_all(mode: str, *macs: str) -> None:
         app.call("/api/modes", {"changes": [{"mac": m, "mode": mode} for m in macs]})
 
-    mode_all("kid", ipad, laptop)
+    mode_all("adguard", ipad, laptop)
     if time.localtime().tm_sec > 50:  # leave time to set up before the minute
         time.sleep(12)
     soon = (time.localtime().tm_hour * 60 + time.localtime().tm_min + 1) % 1440
@@ -210,19 +221,19 @@ def run(server: agh.TestAGH, app: App) -> None:
 
     # Everyone goes off for ten hours; the laptop has a period of its own around that time.
     app.call("/api/devices/put", {"mac": PHONE[0], "name": "Phone", "mode": "study"})
-    app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "kid", "minutes": 300, "then": "study"}]})
-    plan("all", (soon, "no-filter"), (later, None))
-    plan(laptop, (before, "kid"), ((soon + 5) % 1440, None))
+    app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "adguard", "minutes": 300, "then": "study"}]})
+    plan("all", (soon, "adguard-off"), (later, None))
+    plan(laptop, (before, "adguard"), ((soon + 5) % 1440, None))
     plan(PHONE[0], follows=False)
-    status, state = plan(others, (soon, "no-filter"), (later, "study"))
+    status, state = plan(others, (soon, "adguard-off"), (later, "study"))
     check("the next change is announced",
-          status == 200 and [d["next"] and d["next"]["mode"] for d in state["devices"]] == ["no-filter", "no-filter", None], state)
-    expect(server, "the iPad before the time", IPAD[1], "kid")
+          status == 200 and [d["next"] and d["next"]["mode"] for d in state["devices"]] == ["adguard-off", "adguard-off", None], state)
+    expect(server, "the iPad before the time", IPAD[1], "adguard")
     time.sleep(62 - time.localtime().tm_sec)
-    expect(server, "the iPad after it, its timer ended", IPAD[1], "no-filter")
-    expect(server, "the laptop, inside a period of its own", LAPTOP[1], "kid")
+    expect(server, "the iPad after it, its timer ended", IPAD[1], "adguard-off")
+    expect(server, "the laptop, inside a period of its own", LAPTOP[1], "adguard")
     expect(server, "the phone, which does not follow schedules", PHONE[1], "study")
-    expect(server, "a device nobody set up, by its own schedule", "127.0.1.77", "no-filter")
+    expect(server, "a device nobody set up, by its own schedule", "127.0.1.77", "adguard-off")
     after = app.call("/api/state")[1]["devices"][0]["next"]
     check("after the period comes the mode from before it", after["mode"] == "study", after)
     mode_all("study", ipad, others)
@@ -247,8 +258,8 @@ def run(server: agh.TestAGH, app: App) -> None:
     time.sleep(1.5)
     expect(server, "switching schedules on changes nothing by itself", IPAD[1], "study")
     restart(schedules_on=True)
-    expect(server, "a change missed while the app was stopped", IPAD[1], "no-filter")
-    for bad in ([(1440, "kid")], [(5, "x")], [(5, "kid"), (5, "no-filter")]):
+    expect(server, "a change missed while the app was stopped", IPAD[1], "adguard-off")
+    for bad in ([(1440, "adguard")], [(5, "x")], [(5, "adguard"), (5, "adguard-off")]):
         if plan(ipad, *bad)[0] != 400:
             check(f"a bad schedule is refused: {bad}", False)
     check("'Everything else' cannot be removed", app.call("/api/devices/remove", {"mac": others})[0] == 400)
@@ -256,12 +267,12 @@ def run(server: agh.TestAGH, app: App) -> None:
         plan(mac)
 
     print("Addresses change")
-    app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "no-filter"}, {"mac": laptop, "mode": "study"}]})
+    app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "adguard-off"}, {"mac": laptop, "mode": "study"}]})
     app.hosts((IPAD[0], "127.0.1.21", "iPad"), (*LAPTOP, "laptop"))
-    expect(server, "the iPad at its new address", "127.0.1.21", "no-filter")
+    expect(server, "the iPad at its new address", "127.0.1.21", "adguard-off")
     expect(server, "its old address", IPAD[1], "study")
     app.hosts((IPAD[0], LAPTOP[1], "iPad"), (LAPTOP[0], "127.0.1.21", "laptop"))
-    expect(server, "the two swap: the iPad", LAPTOP[1], "no-filter")
+    expect(server, "the two swap: the iPad", LAPTOP[1], "adguard-off")
     expect(server, "the two swap: the laptop", "127.0.1.21", "study")
     app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (PHONE[0], IPAD[1], "Pixel"))
     expect(server, "an address two devices claim", IPAD[1], "study")
@@ -269,9 +280,9 @@ def run(server: agh.TestAGH, app: App) -> None:
 
     print("Names and removing")
     check("rename", app.call("/api/devices/put", {"mac": ipad, "name": "Red iPad"})[0] == 200)
-    expect(server, "the iPad after the rename", IPAD[1], "no-filter")
+    expect(server, "the iPad after the rename", IPAD[1], "adguard-off")
     check("a name twice is refused", app.call("/api/devices/put", {"mac": PHONE[0], "name": "red ipad"})[0] == 400)
-    app.call("/api/modes", {"changes": [{"mac": laptop, "mode": "no-filter"}]})
+    app.call("/api/modes", {"changes": [{"mac": laptop, "mode": "adguard-off"}]})
     app.call("/api/devices/remove", {"mac": laptop})
     expect(server, "the laptop, removed", LAPTOP[1], "study")
     server.api("clients/add", {"name": "Printer", "ids": ["10.9.9.9"], "tags": [], "upstreams": []})
@@ -295,13 +306,13 @@ def run(server: agh.TestAGH, app: App) -> None:
 
     print("Restarts and failures")
     app.stop()
-    expect(server, "the iPad with the app stopped", IPAD[1], "no-filter")
+    expect(server, "the iPad with the app stopped", IPAD[1], "adguard-off")
     app.start()
     status, state = app.call("/api/state")
     check("still logged in, devices remembered", status == 200 and len(state["devices"]) == 1, state)
     server.api("clients/delete", {"name": "Red iPad"})
     app.hosts((*IPAD, "iPad2"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
-    expect(server, "a client deleted in AdGuard comes back", IPAD[1], "no-filter")
+    expect(server, "a client deleted in AdGuard comes back", IPAD[1], "adguard-off")
     time.sleep(2)
     check("no problems reported", app.call("/api/state")[1]["problems"] == [], app.call("/api/state")[1]["problems"])
     rules = server.api("filtering/status")["user_rules"]
@@ -315,12 +326,301 @@ def run(server: agh.TestAGH, app: App) -> None:
     app.start()
     time.sleep(1.5)
     check("AdGuard's protection switched off is reported",
-          app.call("/api/state")[1]["problems"] == ["AdGuard's protection is switched off, so it blocks nothing"])
-    server.api("protection", {"enabled": True})
+          app.call("/api/state")[1]["problems"] == [server_app.PROTECTION_OFF])
+    switch = lambda: app.call("/api/state")[1]["protection"]
+    check("and its switch in the app is off", switch() == {"on": False, "until": None}, switch())
+    check("a new device is then given an address, not a name", "setup" not in app.call("/api/state")[1]["setup_url"].split("/")[2], app.call("/api/state")[1]["setup_url"])
+    now = app.call("/api/protection", {"on": True})[1]
+    check("the app switches it on", now["protection"]["on"] and not now["problems"] and server.api("status")["protection_enabled"], now["protection"])
+    expect(server, "and study holds again", LAPTOP[1], "study")
+    now = app.call("/api/protection", {"on": False, "minutes": 10})[1]
+    left = server.api("status")
+    check("the app switches it off for ten minutes", not left["protection_enabled"] and 590_000 < left["protection_disabled_duration"] <= 600_000
+          and 590 < now["protection"]["until"] - time.time() <= 601 and now["problems"] == [server_app.PROTECTION_OFF], (left, now["protection"]))
+    expect(server, "nothing is then blocked", LAPTOP[1], "adguard-off")
+    server.api("protection", {"enabled": False, "duration": 1000})
+    time.sleep(1.5)
+    app.stop()
+    app.start()
+    time.sleep(1.5)
+    check("when AdGuard has switched it on again, the app shows it", switch() == {"on": True, "until": None} and not app.call("/api/state")[1]["problems"], switch())
+    for wrong in ({"on": False, "minutes": 0}, {"on": False, "minutes": 5000}, {"on": True, "minutes": 5}, {}):
+        check(f"refused: {wrong}", app.call("/api/protection", wrong)[0] == 400 and switch()["on"])
     names = {c["name"] for c in server.api("clients")["clients"]}
     app.call("/api/devices/remove", {"mac": ipad})
     left = {c["name"] for c in server.api("clients")["clients"]}
     check("removing a device removes only its client", names - left == {"Red iPad"} and "Printer" in left, left)
+
+
+def trouble(server: agh.TestAGH, app: App) -> None:
+    """Things that go wrong around the app. None may stop the other devices."""
+    print("Trouble around the app")
+    everyone = ((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
+    app.hosts(*everyone)
+    for (mac, _), name in ((IPAD, "Blue iPad"), (LAPTOP, "Laptop")):
+        app.call("/api/devices/put", {"mac": mac, "name": name, "mode": "study"})
+
+    def mode(mac: str, to: str) -> int:
+        return app.call("/api/modes", {"changes": [{"mac": mac, "mode": to}]})[0]
+
+    def problems() -> str:
+        app.stop()
+        app.start()
+        time.sleep(1.5)
+        return " ".join(app.call("/api/state")[1]["problems"])
+
+    mode("others", "adguard")
+    app.hosts()
+    expect(server, "the iPad after an empty list from the router", IPAD[1], "study")
+    check("its address is still shown", app.call("/api/state")[1]["devices"][0]["ip"] == IPAD[1])
+    app.hosts((*IPAD, "iPad"), (LAPTOP[0], IPAD[1], "laptop"))
+    check("two devices with one address are reported", "the same address" in problems())
+    app.hosts(*everyone)
+    check("and that goes away", problems() == "")
+
+    # Clients that someone made by hand in AdGuard.
+    server.api("clients/add", {"name": "Printer room", "ids": ["127.0.3.7"], "tags": ["user_child"], "upstreams": [],
+                               "use_global_settings": True, "use_global_blocked_services": True})
+    problems()
+    expect(server, "a client with a tag the app also uses", "127.0.3.7", "adguard")
+    expect(server, "the iPad, its profile's tag changed", IPAD[1], "study")
+    app.hosts((IPAD[0], "127.0.1.61", "iPad"), (*LAPTOP, "laptop"))
+    server.api("clients/add", {"name": "Old entry", "ids": ["127.0.1.62"], "tags": [], "upstreams": [],
+                               "use_global_settings": True, "use_global_blocked_services": True})
+    app.hosts((IPAD[0], "127.0.1.62", "iPad"), (*LAPTOP, "laptop"))
+    check("a hand-made client with a device's address is named", "Old entry" in problems())
+    check("other devices can still be switched", mode(LAPTOP[0], "adguard-off") == 200)
+    expect(server, "the laptop meanwhile", LAPTOP[1], "adguard-off")
+    server.api("clients/delete", {"name": "Old entry"})
+    check("without it all is well", problems() == "")
+    expect(server, "the iPad then", "127.0.1.62", "study")
+    app.hosts(*everyone)
+
+    # AdGuard did what was asked, but the answer was lost: a client under another name.
+    have = next(c for c in server.api("clients")["clients"] if c["name"] == "Laptop")
+    server.api("clients/update", {"name": "Laptop", "data": {**have, "name": "Elsewhere"}})
+    check("a client renamed behind the app's back is put right", mode(LAPTOP[0], "study") == 200
+          and "Elsewhere" not in {c["name"] for c in server.api("clients")["clients"]})
+    expect(server, "the laptop after it", LAPTOP[1], "study")
+
+    state = app.state / "modes.json"
+    app.state.chmod(0o500)
+    status, said = app.call("/api/modes", {"changes": [{"mac": LAPTOP[0], "mode": "adguard-off"}]})
+    check("a full disk refuses a change in words", status == 500 and "could not save" in said["error"], said)
+    expect(server, "and leaves the profile", LAPTOP[1], "study")
+    app.state.chmod(0o700)
+
+    app.stop()
+    data = json.loads(state.read_text())
+    minute = (time.localtime().tm_hour * 60 + time.localtime().tm_min - 5) % 1440
+    data["devices"][0] |= {"since": int(time.time()) + 90000, "follows": True,
+                           "schedule": sorted([{"at": minute, "mode": "adguard-off"}, {"at": (minute + 600) % 1440, "mode": None}],
+                                              key=lambda c: c["at"])}
+    state.write_text(json.dumps(data))
+    app.start()
+    time.sleep(1.5)
+    check("a time from a clock that was ahead is corrected", json.loads(state.read_text())["devices"][0]["since"] <= time.time())
+    app.stop()
+    data["devices"][0]["since"] = int(time.time()) - 3600
+    state.write_text(json.dumps(data))
+    app.start()
+    time.sleep(1.5)
+    app.call("/api/schedules", {"on": False})
+    now = app.call("/api/schedules", {"on": True})[1]["devices"][0]
+    check("schedules off and on within a period: it still ends", now["mode"] == "adguard-off" and now["next"] and now["next"]["mode"] == "study", now)
+
+    mode("others", "adguard-off")
+    now = app.call("/api/state")[1]
+    check("with no filter for new devices, the setup page has a numeric address", now["setup_url"] == f"http://127.0.0.1:{app.port}/setup", now["setup_url"])
+    mode("others", "study")
+    check("else its name", app.call("/api/state")[1]["setup_url"].startswith("http://setup.home.arpa"))
+
+    app.stop()
+    state.unlink()
+    app.cookie = ""
+    app.start()
+    app.call("/api/login", {"password": PASSWORD})
+    app.hosts(*everyone)
+    check("after a new start a device can be added again under another name",
+          app.call("/api/devices/put", {"mac": IPAD[0], "name": "Tablet", "mode": "study"})[0] == 200)
+    names = {c["name"] for c in server.api("clients")["clients"]}
+    check("and its old client is gone", "Tablet" in names and "Blue iPad" not in names, names)
+    app.call("/api/devices/remove", {"mac": IPAD[0]})
+    for name in ("Printer room", "Laptop"):
+        server.api("clients/delete", {"name": name})
+
+
+def round_four(server: agh.TestAGH, app: App) -> None:
+    """What AdGuard's own pages, the router, the clock and a child can do to it."""
+    print("AdGuard's own allow rules, clients and settings")
+    everyone = ((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
+    app.hosts(*everyone)
+    app.call("/api/devices/put", {"mac": IPAD[0], "name": "Tablet", "mode": "study"})
+    app.call("/api/modes", {"changes": [{"mac": "others", "mode": "adguard"}]})
+    rules = server.api("filtering/status")["user_rules"]
+
+    def problems() -> str:
+        app.stop()
+        app.start()
+        time.sleep(1.5)
+        return " ".join(app.call("/api/state")[1]["problems"])
+
+    def settled(name: str, source: str, want: str) -> bool:
+        until = time.monotonic() + 5
+        while (got := answer(server, name, source)) != want and time.monotonic() < until:
+            time.sleep(0.1)
+        return got == want
+
+    server.api("filtering/set_rules", {"rules": [*rules, f"@@||{GAME}^", f"@@||{AD}^"]})
+    check("an allow rule opens an advertiser on AdGuard", settled(AD, LAPTOP[1], "open"))
+    expect(server, "but nothing on Study", IPAD[1], "study")
+    check("safe search holds on Study", settled("www.google.com", IPAD[1], "safe") and settled("google.com", IPAD[1], "safe"))
+    check("and the page does not name it as open", app.call("/api/explain")[1]["opens"] == [], app.call("/api/explain")[1]["opens"])
+    server.api("filtering/set_rules", {"rules": [*rules, f"@@||{GAME}^$important"]})  # as the Unblock button writes it
+    check("AdGuard's Unblock opens a site on Study too", settled(GAME, IPAD[1], "open"))
+    check("and the page names it", app.call("/api/explain")[1]["opens"] == [f"@@||{GAME}^$important"], app.call("/api/explain")[1]["opens"])
+    server.api("filtering/set_rules", {"rules": [*rules, "||rule.example^$dnsrewrite=1.2.3.4", "||shut.example^$dnsrewrite=NXDOMAIN",
+                                                 "@@||important.example^"]})
+    server.api("rewrite/add", {"domain": "self.example", "answer": "self.example", "enabled": True})  # an exception, not an answer
+    for name, on in (("site.example", True), ("off.example", False)):
+        server.api("rewrite/add", {"domain": name, "answer": "1.2.3.4", "enabled": on})
+    check("so does a DNS rewrite, and a rule with one", settled("rule.example", IPAD[1], "open") and settled("site.example", IPAD[1], "open"))
+    check("but not one that is off, or blocks, or a plain allow rule",
+          all(settled(n, IPAD[1], "blocked") for n in ("off.example", "important.example", "self.example")) and settled("shut.example", IPAD[1], "blocked"))
+    named = app.call("/api/explain")[1]["opens"]
+    check("the page names just those", named == ["||rule.example^$dnsrewrite=1.2.3.4", "site.example → 1.2.3.4"], named)
+    server.api("rewrite/delete", {"domain": "self.example", "answer": "self.example", "enabled": True})
+    for name, on in (("site.example", True), ("off.example", False)):
+        server.api("rewrite/delete", {"domain": name, "answer": "1.2.3.4", "enabled": on})
+    server.api("filtering/set_rules", {"rules": rules})
+    expect(server, "without it Study is whole", IPAD[1], "study")
+
+    basic = {"tags": [], "upstreams": [], "use_global_settings": False, "filtering_enabled": False, "use_global_blocked_services": False}
+    server.api("clients/add", {"name": "Left over", "ids": [LAPTOP[0], LAPTOP[1]], **basic})
+    expect(server, "a client left by an earlier app decides", LAPTOP[1], "adguard-off")
+    said = problems()
+    check("and is named", "client Left over decides" in said and "first set up here" in said, said)
+    server.api("clients/delete", {"name": "Left over"})
+    server.api("clients/add", {"name": "Kids router", "ids": [ROUTER], **basic})
+    said = problems()
+    check("a client for the children's router is named", "Kids router is the children's router" in said and "Once apply.sh has run" in said, said)
+    server.api("clients/delete", {"name": "Kids router"})
+    server.api("clients/add", {"name": "Far printer", "ids": ["127.0.3.8"], **basic})
+    check("a client elsewhere is not", problems() == "", problems())
+    server.api("clients/delete", {"name": "Far printer"})
+    server.api("clients/add", {"name": "The house", "ids": ["127.0.0.0/16"], **basic})
+    expect(server, "one for a wider network decides nothing here", LAPTOP[1], "adguard")
+    check("and is not named", problems() == "", problems())
+    server.api("clients/delete", {"name": "The house"})
+    server.api("clients/add", {"name": "A few", "ids": ["127.0.1.0/28"], **basic})
+    said = problems()
+    check("one for a part of it is", "client A few decides what 127.0.1.0/28" in said, said)
+    server.api("clients/delete", {"name": "A few"})
+    until = time.monotonic() + 40
+    while app.call("/api/state")[1]["problems"] and time.monotonic() < until:
+        time.sleep(1)
+    check("a warning goes away by itself once its cause is gone", app.call("/api/state")[1]["problems"] == [], app.call("/api/state")[1]["problems"])
+    app.call("/api/modes", {"changes": [{"mac": "others", "mode": "adguard"}]})
+    server.api("clients/delete", {"name": server_app.OTHERS_NAME})
+    server.api("clients/add", {"name": "All of them", "ids": ["127.0.1.0/24"], **basic})
+    said = problems()
+    check("one for the whole network is named, with what to do", "All of them" in said and "id required" not in said and "Remove" in said, said)
+    server.api("clients/delete", {"name": "All of them"})
+    check("without it all is well", problems() == "", problems())
+
+    server.api("filtering/config", {"enabled": False, "interval": 24})
+    said = problems()
+    check("AdGuard's filtering switched off is named", "filtering is switched off" in said and not app.call("/api/explain")[1]["filtering"], said)
+    check("and new devices get an address that works", "home.arpa" not in app.call("/api/state")[1]["setup_url"], app.call("/api/state")[1]["setup_url"])
+    server.api("filtering/config", {"enabled": True, "interval": 24})
+    check("on again, all is well", problems() == "" and "home.arpa" in app.call("/api/state")[1]["setup_url"], app.call("/api/state")[1]["setup_url"])
+
+    have = next(c for c in server.api("clients")["clients"] if c["name"] == "Tablet")
+    server.api("clients/update", {"name": "Tablet", "data": {**have, "upstreams": ["8.8.8.8"]}})
+    problems()
+    have = next(c for c in server.api("clients")["clients"] if c["name"] == "Tablet")
+    check("a DNS server set for one device is taken out", not have["upstreams"], have)
+
+    print("A router that hides its devices")
+    server.api("querylog_clear", {})
+    for i in range(20):
+        answer(server, f"own{i}.example", ROUTER)
+    check("what the router looks up for itself is no reason to warn", problems() == "", problems())
+    for i in range(20):
+        answer(server, f"theirs{i}.example", ROUTER)
+    said = problems()
+    check("many lookups from the router and none from a device are", "No profile has any effect" in said, said)
+    answer(server, SCHOOL, IPAD[1])
+    check("until a device is seen", problems() == "", problems())
+
+    print("A clock that is behind, and a profile that is gone")
+    app.stop()
+    file = app.state / "modes.json"
+    data, right = json.loads(file.read_text()), file.read_text()
+    minute = (time.localtime().tm_hour * 60 + time.localtime().tm_min - 30) % 1440
+    tablet = next(d for d in data["devices"] if d["name"] == "Tablet")
+    tablet |= {"schedule": sorted([{"at": minute, "mode": "adguard-off"}, {"at": (minute + 120) % 1440, "mode": None}], key=lambda c: c["at"]),
+               "since": int(time.time()) + 90_000, "mode": "study", "resume": "study"}
+    data["hosts_at"] = int(time.time()) + 90_000  # so this clock is a day behind
+    file.write_text(json.dumps(data))
+    app.start()
+    time.sleep(1.5)
+    now = app.call("/api/state")[1]
+    kept = json.loads(file.read_text())["devices"]
+    check("nothing scheduled happens by it", next(d for d in now["devices"] if d["name"] == "Tablet")["mode"] == "study"
+          and next(d for d in kept if d["name"] == "Tablet")["since"] == tablet["since"], kept)
+    check("and it is said", "clock of the app's machine is behind" in str(now["problems"]), now["problems"])
+    app.stop()
+    data = json.loads(right)
+    data["schedule"] = [{"at": 60, "mode": "night"}, {"at": 300, "mode": None}]
+    file.write_text(json.dumps(data))
+    app.start()
+    time.sleep(1.5)
+    said = " ".join(app.call("/api/state")[1]["problems"])
+    check("a scheduled profile that this version lacks is named", "no profile night" in said, said)
+    check("also after another restart", "no profile night" in problems())
+    app.stop()
+    file.write_text(right)
+    app.start()
+
+    print("A child with a script")
+    flood, turned_away = [], 0
+    for i in range(60):
+        s = socket.create_connection(("127.0.0.1", app.port), timeout=2, source_address=(f"127.0.1.{30 + i // 30}", 0))
+        s.sendall(b"GET / HT")
+        flood.append(s)
+    time.sleep(1)
+    for s in flood:
+        s.settimeout(0.05)
+        with contextlib.suppress(TimeoutError):
+            turned_away += s.recv(1) == b""
+    check("each address gets twenty connections", turned_away == 20, turned_away)
+    check("the parent's page works meanwhile", app.call("/api/state")[0] == 200)
+    check("and other devices reach it", app.call("/api/device", source=PHONE[1])[0] == 200)
+    check("and the router's list arrives", app.hosts(*everyone) == 200, app.hosts(*everyone))
+    started = time.monotonic()
+    held = flood[0]
+    held.settimeout(5)
+    with contextlib.suppress(OSError):
+        while time.monotonic() < started + 90:
+            held.sendall(b"T")  # a byte now and then keeps an idle limit from ending it
+            time.sleep(1)
+    check("and none is held longer than a minute", time.monotonic() - started < 65, time.monotonic() - started)
+    for s in flood:
+        s.close()
+
+    print("Another password")
+    global PASSWORD
+    was, old = PASSWORD, app.cookie
+    PASSWORD = "another good password"
+    app.stop()
+    app.start()
+    check("logs everyone out", app.call("/api/state")[0] == 401)
+    PASSWORD = was
+    app.stop()
+    app.start()
+    app.cookie = old
+    app.call("/api/devices/remove", {"mac": IPAD[0]})
 
 
 def version(number: int, says: str) -> dict:
@@ -346,6 +646,9 @@ def updates(app: App) -> dict:
           and json.loads((app.state / "request").read_text()) == {"do": "to", "hash": "x"})
     check("one at a time", app.call("/api/updates", {"do": "check"})[0] == 409)
     (app.state / "request").unlink()
+    (app.state / "status.json").write_text("")
+    check("a damaged status file does no harm", app.call("/api/state")[1]["installed"] is None)
+    (app.state / "status.json").write_text(json.dumps(status))
     return status
 
 
@@ -389,7 +692,7 @@ def update_shots(app: App, status: dict, page: object, shot: object) -> None:
 def other_profiles(server: agh.TestAGH, app: App) -> None:
     """The app takes another profiles.json, and a device's old profile is gone."""
     print("Someone else's profiles")
-    app.call("/api/devices/put", {"mac": LAPTOP[0], "name": "Old laptop", "mode": "kid"})
+    app.call("/api/devices/put", {"mac": LAPTOP[0], "name": "Old laptop", "mode": "adguard"})
     use_profiles(app, OTHER_PROFILES)
     state = app.call("/api/state")[1]
     check("the app shows them", [p["id"] for p in state["profiles"]] == ["homework", "teen", "strict", "night"], state)
@@ -402,6 +705,16 @@ def other_profiles(server: agh.TestAGH, app: App) -> None:
         app.call("/api/modes", {"changes": [{"mac": mac, "mode": profile}]})
         got = tuple(answer(server, name, ip) for name in names)
         check(f"the laptop: {profile}", got == want, dict(zip(names, got, strict=True)))
+    rules = server.api("filtering/status")["user_rules"]
+    server.api("filtering/set_rules", {"rules": [*rules, "@@||games.example^", "@@||discord.com^", "@@||reddit.com^"]})
+    app.call("/api/modes", {"changes": [{"mac": mac, "mode": "teen"}]})
+    until = time.monotonic() + 5
+    while answer(server, "reddit.com", ip) != o and time.monotonic() < until:
+        time.sleep(0.1)
+    got = [answer(server, name, ip) for name in ("reddit.com", GAME, "discord.com", "mask.icloud.com")]
+    check("an allow rule does not open what a profile blocks", got == [o, b, b, b], got)
+    server.api("filtering/set_rules", {"rules": rules})
+    app.call("/api/modes", {"changes": [{"mac": mac, "mode": "night"}]})
     check("the setup page's name works where nothing opens", answer(server, "setup.home.arpa", ip) == o)
     tags = {c["name"]: c["tags"] for c in server.api("clients")["clients"]}
     changed = json.loads(json.dumps(OTHER_PROFILES))
@@ -480,6 +793,7 @@ def shots(app: App, folder: Path, status: dict) -> None:
 
     folder.mkdir(parents=True, exist_ok=True)
     app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel-9"), ("5c:00:00:00:00:04", "127.0.1.14", "Chromebook"))
+    app.call("/api/modes", {"changes": [{"mac": "others", "mode": "study"}]})
     print("Pages in a browser")
     errors: list[str] = []
     with sync_playwright() as p:
@@ -511,10 +825,11 @@ def shots(app: App, folder: Path, status: dict) -> None:
         app.call("/api/claim", {"code": code}, IPAD[1])
         page.wait_for_selector("#device", timeout=20000)
         page.fill("#device-name", "Blue iPad")
+        page.click("[data-start=study]")
         shot("phone-set-up")
         page.click("#device .main")
         page.wait_for_selector(".device")
-        for name, new, mode in (("laptop", "Family laptop", "kid"), ("Pixel-9", "Pixel", "no-filter")):
+        for name, new, mode in (("laptop", "Family laptop", "adguard"), ("Pixel-9", "Pixel", "adguard-off")):
             page.locator("#strangers li", has_text=name).get_by_role("button").click()
             page.fill("#device-name", new)
             page.click(f"[data-start={mode}]")
@@ -534,7 +849,7 @@ def shots(app: App, folder: Path, status: dict) -> None:
         check("dragging the start to 9 PM", page.inner_text("#from") == "9:00 PM", page.inner_text("#from"))
         page.click("#save-plan")
         page.wait_for_selector("#sheet:not([open])", state="attached")
-        page.click(".device[data-mode=kid] .day")
+        page.click(".device[data-mode=adguard] .day")
         page.click("#more")
         page.click("#from")
         for key in ("hour='3'", "half='720'"):
@@ -555,14 +870,14 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.set_viewport_size({"width": 390, "height": 844})
         page.click("#save-plan")
         page.wait_for_selector("#sheet:not([open])", state="attached")
-        day = next(d for d in app.call("/api/state")[1]["devices"] if d["mode"] == "kid")["day"]
+        day = next(d for d in app.call("/api/state")[1]["devices"] if d["mode"] == "adguard")["day"]
         check("the device's day joins both schedules", day == [
             {"at": 420, "mode": None}, {"at": 900, "mode": "study"}, {"at": 945, "mode": None}, {"at": 1260, "mode": "study"}], day)
-        page.click(".device[data-mode=no-filter] .when")
+        page.click(".device[data-mode=adguard-off] .when")
         page.click("[data-m='60']")
         shot("phone-timer")
         page.click("#start")
-        page.wait_for_selector(".device[data-mode=no-filter] .when:has-text('Until')")
+        page.wait_for_selector(".device[data-mode=adguard-off] .when:has-text('Until')")
         page.evaluate("document.getElementById('toast').innerHTML = ''; scrollTo(0, 0)")
         shot("phone-home")
         page.screenshot(path=folder / "phone-home-full.png", full_page=True)
@@ -571,14 +886,15 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.click("[data-close]")
         page.click("#explain")
         page.wait_for_selector(".modes")
+        page.click("#see-study")
         page.locator(".sites summary").first.click()
         shot("phone-study")
         page.evaluate("document.getElementById('sheet').scrollTop = 9999")
         shot("phone-study-end")
-        page.click("#see-kid")
+        page.click("#see-adguard")
         page.evaluate("document.getElementById('sheet').scrollTop = 0")
-        shot("phone-kid")
-        page.click("#see-no-filter")
+        shot("phone-adguard")
+        page.click("#see-adguard-off")
         shot("phone-off")
         page.set_viewport_size({"width": 1280, "height": 860})
         shot("computer-modes")
@@ -588,9 +904,24 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.wait_for_selector("#toast button")
         check("all devices on study", page.locator(".device[data-mode=study]").count() == 4)
         page.click("#toast button")
-        page.wait_for_selector(".device[data-mode=no-filter]")
-        check("undo brings every mode back", page.locator(".device[data-mode=kid]").count() == 1
-              and "Until" in page.inner_text(".device[data-mode=no-filter] .when"))
+        page.wait_for_selector(".device[data-mode=adguard-off]")
+        check("undo brings every mode back", page.locator(".device[data-mode=adguard]").count() == 1
+              and "Until" in page.inner_text(".device[data-mode=adguard-off] .when"))
+        page.click("#protection")
+        shot("phone-protection")
+        page.click("[data-off='60']")
+        page.wait_for_selector("#protection[aria-checked=false]")
+        page.evaluate("document.getElementById('toast').innerHTML = ''; scrollTo(0, 0)")
+        shot("phone-unprotected")
+        check("the switch says until when", "until" in page.inner_text("#protection"), page.inner_text("#protection"))
+        page.click("#explain")
+        page.wait_for_selector("#sheet .warn")
+        page.wait_for_timeout(300)
+        page.screenshot(path=folder / "phone-explain-unprotected.png")
+        page.click("[data-close]")
+        page.click("#protection")
+        page.wait_for_selector("#protection[aria-checked=true]")
+        page.evaluate("document.getElementById('toast').innerHTML = ''")
         page.emulate_media(color_scheme="dark")
         shot("phone-dark")
         page.emulate_media(color_scheme="light")
@@ -622,6 +953,8 @@ def main() -> int:
         app = App(server, Path(state))
         try:
             run(server, app)
+            trouble(server, app)
+            round_four(server, app)
             status = updates(app)
             if args.shots:
                 shots(app, args.shots, status)

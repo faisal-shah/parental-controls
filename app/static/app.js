@@ -72,14 +72,19 @@ function card(d) {
   </article>`;
 }
 
-const toggle = (id, on, text) => `<button class="toggle" id="${id}" role="switch" aria-checked="${on}"><span>${text}</span><i></i></button>`;
+const toggle = (id, on, text, more = "") => `<button class="toggle" id="${id}" role="switch" aria-checked="${on}"><span>${text}${more && `<small>${esc(more)}</small>`}</span><i></i></button>`;
+
+function protectionText({on, until}) {
+  if (on) return "For every device";
+  return until ? `Off for every device until ${dayTime(new Date(until * 1000).getHours() * 60 + new Date(until * 1000).getMinutes())}` : "Off for every device";
+}
 
 function draw() {
   const {devices, others, strangers} = state, problems = [...state.problems];
   const apart = Math.abs(state.clock - nowMinutes());
   if (Math.min(apart, 1440 - apart) > 10)
     problems.push(`The app's clock says ${dayTime(state.clock)} and this device says ${dayTime(nowMinutes())}. Schedules follow the app's clock.`);
-  const key = JSON.stringify([state.installed, state.profiles, devices, others, strangers, problems, state.schedules_on, state.schedule, Math.floor(nowMinutes() / 10)]);
+  const key = JSON.stringify([state.installed, state.profiles, devices, others, strangers, problems, state.schedules_on, state.schedule, state.protection?.on, state.protection?.until && Math.floor(state.protection.until / 60), Math.floor(nowMinutes() / 10)]);
   if (key === drawn) return;
   drawn = key;
   const focus = document.activeElement?.id;
@@ -88,7 +93,8 @@ function draw() {
   $("all").innerHTML = (devices.length < 2 ? "" :
     `<h2>All your devices</h2>${picker(used.size === 1 ? [...used][0] : "", "all")}`)
     + `<div class="house"><button id="plan-all" data-plan="all" class="plain">${state.schedule.length ? `<span>House schedule</span>${strip(state.schedule)}`
-      : "Set a house schedule"}</button>${toggle("schedules", state.schedules_on, "Schedules")}</div>`;
+      : "Set a house schedule"}</button>${toggle("schedules", state.schedules_on, "Schedules")}
+      ${state.protection ? toggle("protection", state.protection.on, "AdGuard protection", protectionText(state.protection)) : ""}</div>`;
   $("devices").innerHTML = (devices.length ? devices.map(card).join("") : `<div class="empty"><h2>No devices yet</h2>
       <p>Give each device a name, and switch it on its own.</p>
       <button class="main" data-add>Add the first device</button></div>`) + card(others);
@@ -127,9 +133,14 @@ function failed(error) {
   toast(error.message);
 }
 
+let acts = 0;  // a refresh that was asked for before an action is out of date after it
+
 async function act(path, body, done) {
+  acts++;
   try {
-    show(await api(path, body));
+    const now = await api(path, body);
+    acts++;
+    show(now);
     done?.();
     return true;
   } catch (error) {
@@ -230,6 +241,16 @@ function timerSheet(device) {
   render();
 }
 
+function protectionSheet() {
+  const picks = [[10, "10 min"], [30, "30 min"], [60, "1 hour"], [180, "3 hours"]];
+  sheet("Turn off AdGuard protection?", `<p>AdGuard then blocks nothing on any device, whatever its profile. It is the same switch as on AdGuard's own page.</p>
+    <p class="soft">For one device, change its profile instead.</p>
+    <div class="field"><b>Turn it off for</b><div class="chips four">${picks.map(([m, text]) => `<button data-off="${m}">${text}</button>`).join("")}</div></div>
+    <div class="actions"><button class="plain danger" data-off="">Until I turn it on again</button></div>`);
+  $("sheet-body").querySelectorAll("[data-off]").forEach(b => { b.onclick = () =>
+    act("protection", {on: false, minutes: b.dataset.off ? +b.dataset.off : null}, () => { closeSheet(); toast(`AdGuard protection: ${protectionText(state.protection)}`); }); });
+}
+
 const privateMac = mac => "26ae".includes(mac[1]);
 
 function sure(button, text, action) {
@@ -278,7 +299,7 @@ async function pairSheet() {
     if (now === shown) return;
     shown = now;
     if (now === "found") {
-      const device = {mac: p.mac, name: p.host_name, ip: p.ip};
+      const device = {mac: p.mac, name: find(p.mac)?.name || p.host_name, ip: p.ip};
       open = null;
       return deviceSheet(device);
     }
@@ -287,7 +308,7 @@ async function pairSheet() {
     sheet("Add a device", now === "wait"
       ? '<p>Got the code. Waiting for the router to say which device it is, up to a minute.</p><p class="wait">Looking for it</p>'
       : `<p>On the device, connected to the children's Wi-Fi, open</p>
-        <p class="site">http://${esc(state.setup_host)}</p><p>and type this code:</p>
+        <p class="site">${esc(state.setup_url)}</p><p>and type this code:</p>
         <div class="code" aria-label="${p.code.split("").join(" ")}">${p.code.split("").map(d => `<span>${d}</span>`).join("")}</div>
         <p class="wait soft">Waiting for the device</p>`, {update, closed: stop});
   };
@@ -303,7 +324,10 @@ document.addEventListener("click", e => {
   if (set) setMode(set, mode);
   else if (timer) timerSheet(find(timer));
   else if (plan) planSheet(plan);
-  else if (b.id === "schedules") act("schedules", {on: !state.schedules_on}, () =>
+  else if (b.id === "protection") {
+    if (state.protection.on) protectionSheet();
+    else act("protection", {on: true}, () => toast("AdGuard protection is on"));
+  } else if (b.id === "schedules") act("schedules", {on: !state.schedules_on}, () =>
     toast(state.schedules_on ? "Schedules are on. They act from the next change" : "Schedules are off. Every device stays as it is"));
   else if (edit) deviceSheet(find(edit));
   else if (stranger) deviceSheet(state.strangers.find(d => d.mac === stranger));
@@ -448,13 +472,13 @@ function planSheet(mac) {
     const day = minutes();
     pad = null;
     if (!changes.length) {
-      paint(day, 1320, 420, state.default);  // most often a night
+      paint(day, 1320, 420, modes()[0]);  // most often a night
       keep(day, 1320);
     } else {
       const longest = zones(changes).reduce((a, b) => span(b) > span(a) ? b : a), long = Math.min(120, Math.floor(span(longest) / 45) * 15);
       if (!long) return toast("There is no room for another period");
       const from = Math.round((longest.from + (span(longest) - long) / 2) / 15) * 15 % 1440;
-      paint(day, from, (from + long) % 1440, longest.mode === state.default ? otherThan(state.default) : state.default);
+      paint(day, from, (from + long) % 1440, longest.mode === modes()[0] ? otherThan(modes()[0]) : modes()[0]);
       keep(day, from);
     }
     render();
@@ -484,8 +508,10 @@ function explainProfile(p, x) {
   const fold = ({name, domains}) => `<details><summary>${esc(name)}<span>${domains.length}</span></summary><p>${domains.map(esc).join("<br>")}</p></details>`;
   const some = parts => parts.filter(Boolean).join("<br>");
   const lists = p.lists && some([...x.lists.map(l => `${esc(l.name)}, ${plural(l.rules, "rule")}`), x.own_rules && `${plural(x.own_rules, "rule")} of your own`]);
+  // Those the house blocks at all times need no second mention.
+  const own = p.block_services.filter(s => !p.services || x.services_pause || !x.services.includes(s));
   const services = some([p.services && x.services.map(esc).join(", "), p.services && x.services_pause && "Paused at times set in AdGuard",
-    p.block_services.length && `Only in this profile: ${p.block_services.map(esc).join(", ")}`]);
+    own.length && `Only in this profile: ${own.map(esc).join(", ")}`]);
   const search = p.safe_search.map(k => SEARCH[k] || esc(k)).join(", ");
   const filters = [
     [lists, "Ads and trackers", lists, "No list is used"],
@@ -493,17 +519,19 @@ function explainProfile(p, x) {
     [services, "Apps and services", services, "None"],
     [p.adult, "Adult sites", "AdGuard's parental control", "AdGuard's parental control is off"],
     [p.malware, "Malware and scams", "AdGuard's safe browsing", "AdGuard's safe browsing is off"],
-    [search, "Explicit search results", `Safe search is locked on: ${search}`, "Safe search is not forced"],
+    [search, "Explicit search results", `Safe search is locked on: ${search}`, "AdGuard's safe search is off"],
   ];
   const {blocks, name} = x.upstream;
+  const opens = x.opens.length ? line("open", "Opened by AdGuard's own allow rules and rewrites as well", x.opens.map(esc).join("<br>")) : "";
   const common = filters.filter(([on, , , off]) => on || off).map(([on, title, yes, no]) => line(on ? "blocked" : "none", title, on ? yes : no)).join("")
     + line(blocks ? "blocked" : "none", blocks ? `${blocks[0].toUpperCase()}${blocks.slice(1)}, ${p.adult || p.malware ? "a second time" : "by the DNS service"}` : "The DNS service behind AdGuard",
       `${esc(name)} answers what AdGuard lets through${blocks ? ", and blocks these in every profile" : ""}`);
-  const body = !p.only ? `<ul>${line("open", `Everything${filters.some(([on]) => on) || blocks ? ", except:" : ""}`)}${common}</ul>`
-    : !p.only.length ? `<ul>${line("blocked", "Everything", "No site or app opens")}</ul>`
+  const body = !p.only ? `<ul>${line("open", `Everything${filters.some(([on]) => on) || blocks ? ", except:" : ""}`)}${common}${p.block_sites.length || own.length ? opens : ""}</ul>`
+    : !p.only.length ? `<ul>${line("blocked", "Everything", opens ? "No other site or app opens" : "No site or app opens")}${opens}</ul>`
       : `<ul>${line("open", `Only ${p.only.length === 1 ? "this service" : `these ${p.only.length} services`}`, "Tap one for its addresses, with the servers it needs")}</ul>
       <div class="sites">${p.only.map(fold).join("")}</div>
-      <ul>${line("blocked", "Everything else", "Any site or app that is not listed")}</ul>
+      <ul>${line("blocked", "Everything else", "Any site or app that is not listed")}
+      ${opens}</ul>
       <h4>Blocked even inside the listed sites</h4><ul>${common}</ul>`;
   return `<section class="mode" data-is="${p.id}"><div class="cap tint" style="${tint(p)}">${art(p)}<h3>${esc(p.name)}</h3><p>${esc(p.says)}</p>
     ${p.id === x.default ? "<strong>Now used for devices you have not set up</strong>" : ""}</div>${body}</section>`;
@@ -516,7 +544,9 @@ async function explainSheet() {
   } catch (error) {
     return failed(error);
   }
-  sheet("What the profiles do", `${picker(facts.default, "see")}
+  const off = !facts.protection ? `AdGuard's protection is off. Until it is on again, everything opens in every profile${facts.upstream.blocks ? `, except what ${facts.upstream.name} blocks` : ""}.`
+    : !facts.filtering ? "AdGuard's filtering is off. Until it is on again, no profile's list of sites works, and nothing is blocked by a list." : "";
+  sheet("What the profiles do", `${off && `<p class="warn">${esc(off)}</p>`}${picker(facts.default, "see")}
     <div class="modes">${facts.profiles.map(p => explainProfile(p, facts)).join("")}</div>
     <p class="soft">This is what AdGuard is set to now. Lists, apps and safe search are changed in AdGuard, the rest in profiles.json.
       After a switch, a page that is already open can keep working for a few minutes.</p>`, {wide: true});
@@ -560,7 +590,7 @@ async function updateSheet() {
       <button class="plain" id="check">Check for updates</button>
       <div>${toggle("auto", now.auto, "Update automatically")}
         <p class="soft">Every night around 4 AM. If a new version does not start, the app goes back by itself.</p></div>
-      ${earlier.length ? `<h3>Go back to an earlier version</h3><p class="soft">It brings back that version's profiles too. Your devices and schedules stay.${now.auto ? " Automatic updates then switch off, so that it stays there." : ""}</p>
+      ${earlier.length ? `<h3>Go back to an earlier version</h3><p class="soft">It brings back that version's profiles too. Your devices and schedules stay, but one that uses a profile that version does not have goes to its default.${now.auto ? " Automatic updates then switch off, so that it stays there." : ""}</p>
         <ul class="rows">${earlier.map(c => row(c, `<button class="plain" data-to="${c.hash}" data-back>Go back</button>`)).join("")}</ul>` : ""}`,
       {closed: () => clearTimeout(timer)});
     $("sheet").scrollTop = top;
@@ -628,7 +658,8 @@ async function refresh() {
   clearTimeout(next);
   if (!document.hidden && $("login").hidden) {
     try {
-      show(await api("state"));
+      const before = acts, now = await api("state");
+      if (before === acts) show(now);
     } catch (error) {
       if (error.status === 401) askLogin();
       else if (state) { state.problems = [error.message]; draw(); }

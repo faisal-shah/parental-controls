@@ -13,12 +13,13 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `static/index.html`, `app.js` | The parent's page |
 | `static/setup.html`, `setup.js` | The page a child's device opens |
 | `static/profile.js`, `app.css`, `pictures/` | How a profile looks, for both |
-| `install.sh`, `modes.service`, `modes.env.example` | Installing |
-| `update.py`, `modes-update.service`, `.path`, `.timer` | Updating and going back, from the page or at night |
+| `install.sh`, `remove.sh`, `modes.service`, `modes.env.example` | Installing, and taking out again |
+| `updater.py`, `modes-update.service`, `.path`, `.timer` | Updating and going back, from the page or at night |
 
 ## Install and update
 
-On Debian 12 or later, as root:
+On Proxmox, `proxmox/create.sh` does all of this in a new container; see the
+[main README](../README.md#2-the-app). On Debian 12 or later, as root:
 
 ```sh
 git clone https://github.com/faisal-shah/parental-controls /opt/parental-controls
@@ -29,20 +30,37 @@ timedatectl set-timezone Region/City       # schedules use this machine's clock
 app/install.sh                             # starts the app
 ```
 
-Then open `http://APP_IP/` and log in. Updates are made in the app, below. After
-changing `/etc/modes.env`, or to update by hand:
+Then open `http://APP_IP/` and log in. Updates are made in the app, below.
 
-```sh
-cd /opt/parental-controls && git pull && app/install.sh
-```
+| To | Run, as root |
+|---|---|
+| Apply a change to `/etc/modes.env`, or to a copy of the profiles | `/opt/parental-controls/app/install.sh`. It keeps the version that runs, also after *Go back* |
+| Update without the page | `git -C /opt/parental-controls pull` and then `/opt/parental-controls/app/install.sh` |
 
 `install.sh` checks the profiles first. If there is a mistake it says where, and
 the running app is left alone. A restart takes about a second and AdGuard keeps
-filtering meanwhile. Pages that are open reload themselves.
+filtering meanwhile. It then watches the app for 40 seconds, and if it does not
+keep running, brings back the version from before. Pages that are open reload
+themselves.
 
 If the service fails with `status=226/NAMESPACE` in a Proxmox container, turn on
 the container's Nesting option. If AdGuard's own page is on port 80 of the same
 machine, set `MODES_PORT`; the setup page's address then needs the port too.
+
+## When something is wrong
+
+Commands are for the machine the app is on. If `proxmox/create.sh` made it, open the
+Proxmox server's *Shell* and run `pct enter NUMBER` first, with the container's number.
+
+| What | Do |
+|---|---|
+| A site or device does not work | Put the device on another profile. If that does not help, it is not this app |
+| The page shows a yellow message | It says what is wrong and what to do |
+| A new version misbehaves | *Version* at the foot of the page, *Go back* |
+| The page does not open | Devices keep their last profiles. `systemctl restart modes`; `journalctl -u modes -n 20` says why it stopped |
+| Take the app out | `/opt/parental-controls/app/remove.sh`. Every device follows AdGuard's own settings, as before the app. `install.sh` brings it back with its devices |
+| The app's container was deleted without `remove.sh` | What it made stays in AdGuard. Install the app again and set up the same devices: it takes over its old entries, and names any left. Or remove them in AdGuard: *Settings > Client settings*, and in *Custom filtering rules* the lines between the two that start with `! Modes app` |
+| No device behind the router can open anything | If AdGuard runs, `sh /root/apply.sh undo` on the router, or untick two rules on its web page: [router/README.md](../router/README.md#if-no-device-can-open-anything) |
 
 ## Versions and updates
 
@@ -54,27 +72,31 @@ commit on the branch the clone follows; its number is its place in the history.
 sequenceDiagram
     participant P as Page
     participant A as App, no rights
-    participant U as update.py, root
+    participant U as updater.py, root
     participant G as GitHub
     P->>A: update to version 13
     A->>U: request file in /run/modes
     Note over U: systemd starts it for the file,<br/>and every night around 4 AM
     U->>G: git fetch, when checking
     U->>U: is it in the branch's history?
-    U->>A: put it in place, install.sh, restart
-    alt it does not start
-        U->>A: put the version before back, restart
+    U->>U: unpack it beside the running one,<br/>note that an update is under way
+    U->>A: start the new version, watch it for 40 s
+    alt it does not start or stops, or the power went
+        U->>A: start the version before again,<br/>with its devices and schedules
     end
     U-->>P: what happened, through the status file
 ```
 
 - **Automatic updates** are off until switched on. They then install the newest
   version at night. One that did not start is not tried again.
+- **Each version has its own folder**, in `/var/lib/modes-update/versions/`. The
+  one that ran before is untouched until the new one has proved itself. An update
+  cut short by a power failure is undone at the next start.
 - **Going back** also brings back that version's `profiles.json`, and switches
   automatic updates off. Devices and schedules stay. Versions from before
-  `update.py` existed are not offered.
-- **Files edited on the server** are never overwritten; the update is refused and
-  names them. Keep changes in a fork, or use `PROFILES`.
+  `updater.py` existed are not offered.
+- **Files edited in the clone** would be missing from a new version, so the update
+  is refused and names them. Keep changes in a fork, or use `PROFILES`.
 - Whoever can push to the repo the clone follows can run code as root on this
   machine once an update is installed. Protect that account, or follow a fork
   that you update yourself.
@@ -88,10 +110,14 @@ sequenceDiagram
   that page is yours.
 - **Clients**, one for each device, with its profile's settings, and *Everything
   else*. That one has the children's whole network as its address and so catches
-  every device that is not set up. Clients made in AdGuard are left alone.
+  every device that is not set up. Clients made in AdGuard are left alone, and one
+  that has the address of a device here is named on the page. The exception is a
+  client with nothing but the MAC address of a device set up here, and perhaps
+  IP addresses: the app replaces it.
 
 A rule finds its devices by a client tag, such as `user_child`. AdGuard has a
-fixed set of 21, so the app hands them out itself; a tag's name means nothing.
+fixed set of 21, so the app hands them out itself, except those that
+other clients use; a tag's name means nothing.
 Profiles without rules of their own need none.
 
 Every 30 seconds the app repairs its rules and clients if they were changed.
@@ -108,7 +134,8 @@ current. It takes the list only from `ROUTER_IP`.
 To add a device, tap *Add a device* and type the code on it, at
 `http://setup.home.arpa`; or tap *Set up* beside it in the list of devices on the
 network. A device with a new MAC address, or an IP address that two devices
-claim, counts as not set up.
+claim, counts as not set up. A device that is missing from the router's list keeps
+its address for 12 hours, unless another device gets it.
 
 ## Timers and schedules
 
@@ -137,12 +164,18 @@ on, it acts from its next change.
 
 The *Schedules* switch turns all of them off; each device has a switch too.
 
+*AdGuard protection* is the main switch of AdGuard's own page. Off, AdGuard blocks
+nothing on any device, whatever its profile. AdGuard switches it on again by itself
+after the time chosen. A change made on AdGuard's page shows here within half a
+minute.
+
 ## State and security
 
-- State is one file, `/var/lib/modes/modes.json`. Delete it to start over.
+- State is one file, `/var/lib/modes/modes.json`. To start over, run
+  `remove.sh`, delete it, and run `install.sh`.
 - The page is plain HTTP, for a home network. Do not expose it to the internet.
 - The app runs without rights of its own. It cannot update itself, only ask
-  `update.py`, which takes nothing but a version from the branch's history.
+  `updater.py`, which takes nothing but a version from the branch's history.
 - One password. Eight wrong tries from an address lock
   it out for five minutes. A login lasts 180 days on a device.
 - `/etc/modes.env` holds that password and AdGuard's administrator password. Only

@@ -1,5 +1,5 @@
 {
-  "default": "study",
+  "default": "adguard",
   "profiles": [
     {
       "id": "study",
@@ -7,19 +7,19 @@
       "says": "A short list of sites, and nothing else.",
       "color": "#17594a",
       "picture": "book",
-      "only": ["khanacademy", "iew", "zoom", "gmail", "google-drive", "google-search", "wikipedia"]
+      "only": ["khanacademy", "iew", "zoom", "gmail", "google-drive", "google-search", "wikipedia", "device-basics"]
     },
     {
-      "id": "kid",
-      "name": "Kid",
-      "says": "The open internet with the house rules.",
+      "id": "adguard",
+      "name": "AdGuard",
+      "says": "Everything that AdGuard's own pages allow.",
       "color": "#ffc533",
       "picture": "kite"
     },
     {
-      "id": "no-filter",
-      "name": "No filter",
-      "says": "AdGuard lets everything through.",
+      "id": "adguard-off",
+      "name": "AdGuard off",
+      "says": "AdGuard's filters are off for this device.",
       "color": "#ff8767",
       "picture": "door",
       "lists": false,

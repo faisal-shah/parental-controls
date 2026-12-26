@@ -55,6 +55,7 @@ FORMS = {
     "exceptions  /.*/ + @@||d^": "/.*/\n" + "".join(f"@@||{d}^\n" for d in ALLOW),
     "denyallow   *$denyallow=": f"*$denyallow={DENY}\n",
     "denyallow+dnstype=~CNAME": f"*$denyallow={DENY},dnstype=~CNAME\n",
+    "  same, $important": f"*$denyallow={DENY},dnstype=~CNAME,important\n",
     "  same, limited to $client": f"*$client=127.0.0.1,denyallow={DENY},dnstype=~CNAME\n",
     "  same, other $client": f"*$client=192.0.2.1,denyallow={DENY},dnstype=~CNAME\n",
 }

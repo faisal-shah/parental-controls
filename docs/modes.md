@@ -18,7 +18,7 @@ Limits:
   out, but not add one.
 - A device's own blocked services replace the global ones; they do not add up. So
   a profile's extra services become rules, taken from AdGuard's own definitions.
-- `only` is one `*$denyallow=...` rule. Allow rules (`@@`) would switch off safe
+- `only` is one `*$denyallow=...,important` rule. Allow rules (`@@`) would switch off safe
   search, blocked services and the ad list for the sites they name.
 - AdGuard loads changed rules in the background, within about a second. That
   happens when profiles are edited, not when a device is switched.
@@ -43,15 +43,20 @@ What works, in this order:
 2. `router/apply.sh` makes the router send port 53 on to AdGuard and stop hiding
    addresses on traffic to those two machines. Lookups sent elsewhere, such as
    to 8.8.8.8, still land in AdGuard. The router stops offering itself for DNS
-   over IPv6; a device that uses it anyway shows up as the router and gets the
-   strict default.
+   over IPv6 and refuses such lookups, because AdGuard could not tell which device
+   they come from.
 3. The router sends the app its list of MAC and IP addresses once a minute, with
    the line in `router/crontab`. The app has no router login. It accepts the
    list only from the router's address.
 
 See `router/README.md` for where each setting is in the web interface.
 
-Not tested: names ending in `.lan`, which only the router's dnsmasq knows.
+Names ending in `.lan` stop working on the devices: only the router's dnsmasq
+knows them, and AdGuard answers that there is no such name.
+
+The router's own lookups, for the time and for its lists, come from the router's
+address. No profile applies to it, only AdGuard's own settings: a router without a
+clock battery has to reach its time servers whatever *Everything else* is on.
 
 ## Identity
 

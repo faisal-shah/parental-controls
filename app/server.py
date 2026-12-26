@@ -9,6 +9,7 @@ it is on.
 
     server.py          run; settings come from the environment (README.md)
     server.py check    read profiles.json and say what is in it
+    server.py remove   take this app's clients and rules out of AdGuard (remove.sh)
 
 Needs Python 3.11 or later and nothing else.
 """
@@ -33,12 +34,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import profiles
-import update
+import updater
 
 STATIC = Path(__file__).resolve().parent / "static"
 KINDS = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -64,11 +66,17 @@ UPSTREAMS = {  # DNS services that block things themselves, in every mode
         "1.1.1.2", "1.0.0.2", "2606:4700:4700::1112", "2606:4700:4700::1002"}),
 }
 CODE_SECONDS = 600
-CODE_TRIES = 10
+CODE_TRIES = 10  # for each address
 SESSION_SECONDS = 180 * 86400
 LIST_LATE_SECONDS = 180
+ADDRESS_SECONDS = 12 * 3600  # how long a device that left the router's list keeps its address
 MAX_BODY = 512 * 1024
 UPDATE_SECONDS = 900  # what modes-update.service may take
+CLOCK_SECONDS = 600  # how long after a start to wait for a clock that is behind
+CONNECTIONS = 20  # at once, for each address
+CONNECTIONS_SIDE = 150  # and for each side of the children's router
+CONNECTION_SECONDS = 60
+HIDDEN_NAMES = 30  # more names than a router looks up for itself in a quarter of an hour
 
 
 class UserError(Exception):
@@ -77,6 +85,10 @@ class UserError(Exception):
     def __init__(self, message: str, status: HTTPStatus = HTTPStatus.BAD_REQUEST):
         super().__init__(message)
         self.status = status
+
+
+class Refused(UserError):
+    """AdGuard is there, but does not accept this one thing."""
 
 
 @dataclass(frozen=True)
@@ -114,10 +126,13 @@ class Config:
                 env.get("MODES_LISTEN", "0.0.0.0"), int(env.get("MODES_PORT", "80")),
                 env.get("SETUP_HOST", "setup.home.arpa"),
                 Path(env.get("PROFILES") or profiles.FILE),
-                Path(env.get("MODES_UPDATE_STATUS") or update.STATUS),
-                Path(env["RUNTIME_DIRECTORY"]) / update.REQUEST.name if "RUNTIME_DIRECTORY" in env else None)
+                Path(env.get("MODES_UPDATE_STATUS") or updater.STATUS),
+                Path(env["RUNTIME_DIRECTORY"]) / updater.REQUEST.name if "RUNTIME_DIRECTORY" in env else None)
         except ValueError as exc:
             raise SystemExit(f"bad setting: {exc}") from exc
+
+
+PROTECTION_OFF = "AdGuard protection is switched off, so AdGuard blocks nothing on any device, whatever its profile. Switch it on again below."
 
 
 def new_entry(mac: str, name: str, mode: str) -> dict:
@@ -182,8 +197,9 @@ class AdGuard:
         except urllib.error.HTTPError as exc:
             detail = exc.read(300).decode(errors="replace").strip()
             if exc.code in (401, 403):
-                detail = "AdGuard refused this app's login"
-            raise UserError(f"AdGuard: {detail}", HTTPStatus.BAD_GATEWAY) from exc
+                raise UserError("AdGuard refused this app's login. If the name and password in /etc/modes.env are right, "
+                                "wait 15 minutes: AdGuard locks out after five wrong tries", HTTPStatus.BAD_GATEWAY) from exc
+            raise Refused(f"AdGuard: {detail}", HTTPStatus.BAD_GATEWAY) from exc
         except OSError as exc:
             raise UserError("AdGuard is not answering", HTTPStatus.BAD_GATEWAY) from exc
         return json.loads(data) if data[:1] in (b"{", b"[") else None
@@ -212,23 +228,35 @@ class Modes:
         self.lock = threading.RLock()
         self.pairing: dict | None = None
         self.problems: dict[str, str] = {}
+        self.protection: dict | None = None  # AdGuard's main switch, as last seen; None while it does not answer
+        self.conflicts: dict[str, str] = {}  # what other clients in AdGuard stand in the way of
+        self.strays: dict[str, str] = {}  # other clients in AdGuard that decide for a device behind the router
+        self.hidden: dict[str, str] = {}  # whether the router hides the devices from AdGuard
+        self.started = time.monotonic()
         self.failed_logins: dict[str, list[float]] = {}
         self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
                       "schedule": [], "managed": [], "tags": {}, "rules": [], "sessions": {},
-                      "hosts": {}, "hosts_at": 0}
+                      "hosts": {}, "hosts_at": 0, "note": None}
+        self.stored = copy.deepcopy(self.state)  # what the file holds
         if config.state_file.exists():
             self.state.update(json.loads(config.state_file.read_text()))
+            self.stored = copy.deepcopy(self.state)
             self.leave_missing_profiles()
+        self.last_seen = self.state["hosts_at"]  # the clock cannot be before this
 
     def leave_missing_profiles(self) -> None:
         """Put the default where a profile is named that profiles.json no longer has."""
         def known(mode: str | None) -> str | None:
             return mode if mode is None or mode in self.profiles else self.default
 
+        lost = {m for e in self.entries() for m in (e["mode"], e["then"], e["resume"])}
+        lost |= {c["mode"] for owner in (*self.entries(), self.state) for c in owner["schedule"]}
+        if lost := lost - {None, *self.profiles}:
+            text = (f"This version has no profile {' or '.join(sorted(lost))}. Devices and schedules that used it are now on "
+                    f"{self.profiles[self.default].name}. Going to another version does not bring that back: check them.")
+            self.state["note"] = {"text": text, "until": int(time.time()) + 86400}
+            print(text, file=sys.stderr, flush=True)
         for entry in self.entries():
-            if entry["mode"] not in self.profiles:
-                print(f"{entry['name']}: there is no profile {entry['mode']!r} any more, now on "
-                      f"{self.default!r}", file=sys.stderr, flush=True)
             entry.update({k: known(entry[k]) for k in ("mode", "then", "resume")})
         for owner in (*self.entries(), self.state):
             owner["schedule"] = tidy([{**c, "mode": known(c["mode"])} for c in owner["schedule"]])
@@ -236,28 +264,49 @@ class Modes:
     # Storage
 
     def save(self) -> None:
+        self.write(self.state)
+        self.stored = copy.deepcopy(self.state)
+
+    def announce(self, names: set[str]) -> None:
+        """Note clients before adding them to AdGuard. Otherwise, after a crash or a
+        refusal halfway, they would pass for made by hand and stay for ever."""
+        if new := names - set(self.stored["managed"]):
+            stored = {**self.stored, "managed": sorted(new | set(self.stored["managed"]))}
+            self.write(stored)
+            self.stored = stored
+
+    def write(self, state: dict) -> None:
         path = self.config.state_file
         temporary = path.with_suffix(".new")
         with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            json.dump(self.state, f, indent=1)
+            json.dump(state, f, indent=1)
             f.flush()
             os.fsync(f.fileno())
         temporary.replace(path)
 
     @contextlib.contextmanager
     def change(self):
-        """Change the state and AdGuard together, or neither."""
+        """Change the state and AdGuard together, or neither. A conflict in AdGuard
+        that was there before does not stand in the way of other changes."""
         with self.lock:
-            before = copy.deepcopy(self.state)
+            before, known = copy.deepcopy(self.state), self.in_conflict()
             try:
                 yield
                 self.sync()
+                if new := self.in_conflict().keys() - known.keys():
+                    raise UserError(self.in_conflict()[min(new)])
+                self.save()
             except Exception:
+                # What was already added to AdGuard is ours to take out again.
+                before["managed"] = sorted({*before["managed"], *self.state["managed"]})
                 self.state = before
-                with contextlib.suppress(UserError):
+                with contextlib.suppress(UserError, OSError):
                     self.sync()
+                    self.save()
                 raise
-            self.save()
+
+    def in_conflict(self) -> dict[str, str]:
+        return {d["mac"]: self.conflicts[d["name"]] for d in self.entries() if d["name"] in self.conflicts}
 
     # Finding things
 
@@ -277,16 +326,28 @@ class Modes:
 
     def addresses(self) -> dict[str, list[str]]:
         """MAC -> IPv4 addresses in the children's network. An address that two
-        devices claim belongs to neither, so it gets the strict default."""
+        devices claim belongs to neither, so it follows "Everything else"."""
+        result: dict[str, list[str]] = {}
+        for ip, macs in self.claims().items():
+            if len(macs) == 1:
+                result.setdefault(macs[0], []).append(ip)
+        return result
+
+    def claims(self) -> dict[str, list[str]]:
+        """Address -> the MAC addresses the router knows for it."""
         claimed: dict[str, list[str]] = {}
         for mac, host in self.state["hosts"].items():
             for ip in host["ips"]:
                 claimed.setdefault(ip, []).append(mac)
-        result: dict[str, list[str]] = {}
-        for ip, macs in claimed.items():
-            if len(macs) == 1:
-                result.setdefault(macs[0], []).append(ip)
-        return result
+        return claimed
+
+    def shared_addresses(self) -> dict[str, str]:
+        found = {}
+        for ip, macs in self.claims().items():
+            if len(macs) > 1 and (names := [d["name"] for mac in macs if (d := self.device(mac))]):
+                found[ip] = (f"{' and '.join(names)}: another device has the same address, {ip}, so it follows "
+                             f"{OTHERS_NAME} for now.")
+        return found
 
     def mac_of(self, ip: str) -> str | None:
         return next((mac for mac, ips in self.addresses().items() if ip in ips), None)
@@ -327,8 +388,10 @@ class Modes:
         partly = any(not p.follows and (None in (p.adult, p.malware, p.safe_search) or p.safe_search)
                      for p in self.profiles.values())
         house = self.adguard.house() if partly else None
-        clients = {OTHERS_NAME: self.client(OTHERS_NAME, self.state["others"]["mode"], [
-            str(self.config.children_net), str(self.config.router)], house)}
+        # Not the router: its own lookups, for the time and its lists, follow
+        # AdGuard's settings whatever the profile here. So does every device as long
+        # as the router hides them.
+        clients = {OTHERS_NAME: self.client(OTHERS_NAME, self.state["others"]["mode"], [str(self.config.children_net)], house)}
         for d in self.state["devices"]:
             clients[d["name"]] = self.client(d["name"], d["mode"], [d["mac"], *now.get(d["mac"], [])], house)
         return clients
@@ -337,15 +400,18 @@ class Modes:
         """The address this app answers on, as the children's router reaches it."""
         if not ipaddress.ip_address(self.config.listen).is_unspecified:
             return self.config.listen
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect((str(self.config.router), 9))  # sends nothing; picks the way there
-            return s.getsockname()[0]
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((str(self.config.router), 9))  # sends nothing; picks the way there
+                return s.getsockname()[0]
+        except OSError as exc:
+            raise UserError(f"This app's machine has no way to the router: {exc.strerror}") from exc
 
     def give_tags(self, supported: list[str]) -> None:
         """A tag for each profile with rules. A profile keeps the one it has."""
         need = [p.id for p in self.profiles.values() if p.has_rules]
         tags = {k: v for k, v in self.state["tags"].items() if k in need and v in supported}
-        free = [t for t in (*FIRST_TAGS, *sorted(supported)) if t not in tags.values()]
+        free = [t for t in (*FIRST_TAGS, *sorted(supported)) if t in supported and t not in tags.values()]
         for profile in need:
             if profile not in tags:
                 if not free:
@@ -367,37 +433,62 @@ class Modes:
         ours = [f"||{self.config.setup_host}^$dnsrewrite=NOERROR;A;{self.own_address()}"]
         ours += [rule for p in self.profiles.values() if p.has_rules
                  for rule in p.rules(self.state["tags"][p.id], services)]
+        self.put_rules([RULES_START, *ours, RULES_END])
+        self.state["rules"] = ours
+
+    def put_rules(self, block: list[str]) -> None:
         have = self.adguard.call("filtering/status")["user_rules"] or []
         start = have.index(RULES_START) if RULES_START in have else len(have)
         end = have.index(RULES_END, start) + 1 if RULES_END in have[start:] else start
         # A line of ours outside the block is left from an edit in AdGuard's page.
         strays = {*self.state["rules"], RULES_START, RULES_END}
         before, after = ([r for r in part if r not in strays] for part in (have[:start], have[end:]))
-        want = [*before, RULES_START, *ours, RULES_END, *after]
+        want = [*before, *block, *after]
         if want != have:
             self.adguard.call("filtering/set_rules", {"rules": want})
-        self.state["rules"] = ours
+
+    def leave_adguard(self) -> None:
+        """Take out everything this app put into AdGuard, for remove.sh."""
+        there = {c["name"] for c in self.adguard.call("clients")["clients"] or []}
+        for name in sorted({*self.state["managed"], OTHERS_NAME} & there):
+            self.adguard.call("clients/delete", {"name": name})
+        self.put_rules([])
 
     def sync(self) -> None:
         """Make AdGuard's rules and clients match. Leaves what it did not create alone."""
         with self.lock:
             answer = self.adguard.call("clients")
-            self.give_tags(answer["supported_tags"])
-            self.write_rules()
-            wanted = self.wanted()
             existing = {c["name"]: c for c in answer["clients"] or []}
-            managed = set(self.state["managed"])
-            for name in wanted.keys() & existing.keys() - managed:
-                if name != OTHERS_NAME:
-                    raise UserError(f"AdGuard already has a client called {name}. "
-                                    "Use another name, or remove it in AdGuard.")
-            for name in managed & existing.keys() - wanted.keys():
+            macs = {d["mac"] for d in self.state["devices"]}
+
+            def ours(ids: set[str]) -> bool:
+                """It has one of our devices and nothing but its addresses: left from
+                before a rename, a restored backup or a new start."""
+                return len(ids & macs) == 1 and all(re.fullmatch(r"[\d.]+", i) for i in ids - macs)
+
+            managed = {name for name, c in existing.items() if name in self.state["managed"] or name == OTHERS_NAME
+                       or ours({i.lower() for i in c["ids"]})}
+            foreign = {name: c for name, c in existing.items() if name not in managed}
+            taken = {t for c in foreign.values() for t in c["tags"] or []}  # our rules would catch those clients too
+            self.give_tags([t for t in answer["supported_tags"] if t not in taken])
+            self.write_rules()
+            wanted, self.conflicts = self.without_conflicts(self.wanted(), foreign)
+            self.strays = self.find_strays(foreign)
+            self.state["managed"] = sorted(managed | wanted.keys())  # ours even if the rest fails
+            self.announce(wanted.keys())
+            for name in managed - wanted.keys():
                 self.adguard.call("clients/delete", {"name": name})
+
+            def put(what: str, name: str, data: dict) -> None:
+                try:
+                    self.adguard.call(f"clients/{what}", data)
+                except Refused as exc:
+                    self.conflicts.setdefault(name, f"{name}: {exc}")
 
             def same(name: str) -> bool:
                 have, want = existing[name], wanted[name]
                 return (sorted(i.lower() for i in have["ids"]) == want["ids"]
-                        and (have["tags"] or []) == want["tags"]
+                        and (have["tags"] or []) == want["tags"] and not have["upstreams"]
                         and (want["use_global_blocked_services"] or not have["blocked_services"])
                         and all(have[k] == v for k, v in want.items() if type(v) is bool)
                         and all(have["safe_search"].get(k) == v for k, v in want.get("safe_search", {}).items()))
@@ -408,13 +499,49 @@ class Modes:
             for name in changed:
                 keep = [i for i in existing[name]["ids"] if i.lower() in wanted[name]["ids"]]
                 if keep and len(keep) < len(existing[name]["ids"]):
-                    self.adguard.call("clients/update",
-                                      {"name": name, "data": {**wanted[name], "ids": keep}})
+                    put("update", name, {"name": name, "data": {**wanted[name], "ids": keep}})
             for name in changed:
-                self.adguard.call("clients/update", {"name": name, "data": wanted[name]})
+                put("update", name, {"name": name, "data": wanted[name]})
             for name in wanted.keys() - existing.keys():
-                self.adguard.call("clients/add", wanted[name])
+                put("add", name, wanted[name])
             self.state["managed"] = sorted(wanted)
+
+    @staticmethod
+    def without_conflicts(wanted: dict[str, dict], foreign: dict[str, dict]) -> tuple[dict[str, dict], dict[str, str]]:
+        """Leave out what a client made by hand in AdGuard already has, and say so."""
+        clients, conflicts = {}, {}
+        holder = {i.lower(): name for name, c in foreign.items() for i in c["ids"]}
+        for name, client in wanted.items():
+            if name in foreign:
+                conflicts[name] = f"AdGuard already has a client called {name}. Use another name, or remove it in AdGuard."
+                continue
+            if held := [i for i in client["ids"] if i in holder]:
+                conflicts[name] = (f"In AdGuard, the client {holder[held[0]]} has the address {held[0]} and decides what it "
+                                   f"may open, not {name} here. Remove that client in AdGuard.")
+            if ids := [i for i in client["ids"] if i not in holder]:
+                clients[name] = {**client, "ids": ids}
+        return clients, conflicts
+
+    def find_strays(self, foreign: dict[str, dict]) -> dict[str, str]:
+        """Clients that this app did not make, for a device behind the router that
+        nobody set up here, or for the router itself. One for a wider network
+        decides nothing here, because AdGuard takes the narrowest that fits."""
+        found, ours = {}, [i for d in self.state["devices"] for i in (d["mac"], *self.addresses().get(d["mac"], []))]
+        for name, client in foreign.items():
+            for i in map(str.lower, client["ids"]):
+                try:
+                    net = ipaddress.ip_network(i, strict=False)
+                except ValueError:
+                    continue
+                if net == ipaddress.ip_network(self.config.router):
+                    found[f"client {name}"] = (f"In AdGuard, the client {name} is the children's router. Once apply.sh has run there, what this "
+                                               "client blocks no longer applies to the devices behind the router. First set that on AdGuard's own "
+                                               "pages, for all devices, then remove the client.")
+                elif net.version == 4 and net.subnet_of(self.config.children_net) and net != self.config.children_net and i not in ours:
+                    found[f"client {name}"] = (f"In AdGuard, the client {name} decides what {i} may open, not this page. "
+                                               "To change that, first set up here what it is for, each device on the profile it should have. "
+                                               "Then remove the client in AdGuard: Settings > Client settings.")
+        return found
 
     def explain(self) -> dict:
         """What each profile does now: its own settings, and AdGuard's where it
@@ -425,6 +552,16 @@ class Modes:
         known = next(((name, blocks) for name, (blocks, servers) in UPSTREAMS.items()
                       if upstream and set(upstream) <= servers), None)
         ours = {*self.state["rules"], RULES_START, RULES_END}
+        own_rules = [r for r in lists["user_rules"] or [] if r and r not in ours and not r.startswith(("!", "#"))]
+        # AdGuard answers these before it looks at a profile's rules. "A", "AAAA" and the name itself stand for the real answer, which it does check.
+        rewrites = [w for w in call("rewrite/list") or [] if w["enabled"] and w["answer"] not in ("A", "AAAA", "0.0.0.0", "::", w["domain"])] \
+            if call("rewrite/settings")["enabled"] else []
+
+        def opens(rule: str) -> bool:
+            how = rule.rpartition("$")[2] if "$" in rule else ""
+            if "dnsrewrite" in how:
+                return not rule.startswith("@@") and not re.search(r"[=;](0\.0\.0\.0|::)(,|$)|NXDOMAIN|REFUSED|SERVFAIL", how)
+            return rule.startswith("@@") and "important" in how
 
         def named(ids: list[str]) -> list[str]:
             return sorted((self.known_services().get(i, {}).get("name", i) for i in ids), key=str.casefold)
@@ -441,21 +578,66 @@ class Modes:
             "default": self.state["others"]["mode"], "profiles": [effect(p) for p in self.profiles.values()],
             "lists": [{"name": f["name"], "rules": f["rules_count"]} for f in lists["filters"] or []
                       if f["enabled"] and lists["enabled"]],
-            "own_rules": len([r for r in lists["user_rules"] or [] if r and r not in ours
-                              and not r.startswith(("!", "#"))]),
+            "own_rules": len([r for r in own_rules if not r.startswith("@@")]), "filtering": lists["enabled"], "protection": call("status")["protection_enabled"],
+            # What opens a site that a profile's own rules block
+            "opens": [*filter(opens, own_rules), *(f"{w['domain']} → {w['answer']}" for w in rewrites),
+                      *(f["name"] for f in lists["whitelist_filters"] or [] if f["enabled"])] if lists["enabled"] else [],
             "services": named(services["ids"] or []), "services_pause": len(services["schedule"]) > 1,
             "upstream": {"name": known[0] if known else ", ".join(upstream), "blocks": known and known[1]}}
 
     def adguard_problems(self) -> dict[str, str]:
         """Reasons why AdGuard would not do what the profiles say."""
         problems = {}
-        if not self.adguard.call("status")["protection_enabled"]:
-            problems["protection"] = "AdGuard's protection is switched off, so it blocks nothing"
+        self.look_at_protection()
+        if not self.protection["on"]:
+            problems["protection"] = PROTECTION_OFF
         elif not self.adguard.call("filtering/status")["enabled"]:
-            problems["filtering"] = "AdGuard's filtering is switched off, so no list and no profile's own rule works"
+            problems["filtering"] = ("AdGuard's filtering is switched off, so no list and no profile's own rule works. "
+                                     "In AdGuard, open Settings > General settings and switch on the blocking with filters.")
         if unknown := {s for p in self.profiles.values() for s in p.block_services} - (self.services or {}).keys():
             problems["services"] = f"AdGuard knows no service called {', '.join(sorted(unknown))}, so no profile blocks it"
         return problems
+
+    def look_for_devices(self) -> None:
+        """AdGuard must see each device's own address. Before the router is changed,
+        or after that is undone, all lookups come from the router and no profile
+        has any effect."""
+        names, since = set(), time.time() - 900
+        for entry in self.adguard.call("querylog?limit=500")["data"] or []:
+            if datetime.fromisoformat(re.sub(r"\.\d+", "", entry["time"])).timestamp() < since:
+                break
+            with contextlib.suppress(ValueError):
+                ip = ipaddress.ip_address(entry["client"])
+                if ip in self.config.children_net:
+                    self.hidden = {}
+                    return
+                if ip == self.config.router:
+                    names.add(entry["question"]["name"])
+        if len(names) > HIDDEN_NAMES:
+            self.hidden = {"hidden": "No profile has any effect now: the children's router hides its devices from AdGuard. Its settings "
+                                     "are not made, or were undone. Run apply.sh on the router, as router/README.md says."}
+
+    def look_at_protection(self) -> None:
+        status = self.adguard.call("status")
+        rest = status["protection_disabled_duration"] / 1000
+        self.protection = {"on": status["protection_enabled"], "until": int(time.time() + rest) if rest else None}
+
+    def set_protection(self, on: bool, minutes: object) -> None:
+        """AdGuard's main switch, the same as on its own page. AdGuard itself
+        switches it on again after `minutes`."""
+        body = {"enabled": on}
+        if minutes is not None:
+            if on or not 1 <= float(minutes) <= 1440:
+                raise UserError("Choose a time of at most a day")
+            body["duration"] = int(float(minutes) * 60_000)
+        with self.lock:
+            try:
+                self.adguard.call("protection", body)
+            finally:  # it may have been switched although no answer came
+                self.look_at_protection()
+                self.problems.pop("protection", None)
+                if not self.protection["on"]:
+                    self.problems["protection"] = PROTECTION_OFF
 
     # The clock
 
@@ -464,6 +646,10 @@ class Modes:
         if not self.state["schedules_on"] or not device["follows"]:
             return []
         return merge(device["schedule"], [] if device["mac"] == OTHERS else self.state["schedule"])
+
+    def in_period(self, device: dict) -> bool:
+        schedule = self.schedule_of(device)
+        return bool(schedule) and around(schedule, time.time())[0][1] is not None
 
     def next_change(self, device: dict) -> dict | None:
         """What changes the current mode next: its timer or its schedule."""
@@ -483,10 +669,17 @@ class Modes:
         hand later stays until the next change."""
         now = time.time()
         with self.lock:
-            due = [d for d in self.entries() if d["until"] and d["until"] <= now]
+            # A machine may start with its clock behind. What is decided by that
+            # clock would be decided again once it is right.
+            waits = now < self.last_seen - 3600 and time.monotonic() < self.started + CLOCK_SECONDS
+            timed = [] if waits else self.entries()
+            for device in timed:
+                if device["since"] > now + 3600:  # set while the clock was far ahead
+                    device["since"] = int(now)
+            due = [d for d in timed if d["until"] and d["until"] <= now]
             for device in due:
                 device.update(mode=device["then"], until=None, then=None)
-            for device in self.entries():
+            for device in timed:
                 if schedule := self.schedule_of(device):
                     at, change = around(schedule, now)[0]
                     if at > device["since"]:
@@ -495,21 +688,35 @@ class Modes:
                         due.append(device)
             if not due and not full:
                 return
-            if due:
-                self.save()
             problems = {}
             try:
                 self.sync()
-                self.save()
-                problems |= self.adguard_problems()
+                self.look_for_devices()
+                problems |= self.conflicts | self.strays | self.hidden | self.shared_addresses() | self.adguard_problems()
             except UserError as exc:
-                problems["adguard"] = f"{exc}. AdGuard keeps the last profiles."
+                problems["adguard"] = (f"{exc}. AdGuard keeps the last profiles. If this stays, restart AdGuard's machine, "
+                                       "and compare its address and login with /etc/modes.env.")
+                self.protection = None
+            except Exception as exc:  # a mistake in this program: show it, and keep the clock alive
+                print(f"clock: {exc!r}", file=sys.stderr, flush=True)
+                problems["app"] = f"Something in this app went wrong: {exc!r}. AdGuard keeps the last profiles."
+            try:
+                self.save()
+            except OSError as exc:
+                problems["disk"] = (f"The app cannot save anything: {exc.strerror}. No profile can be switched until it can. If its disk is "
+                                    "full, make it larger in Proxmox: the app's container > Resources > Root Disk > Resize.")
+            if waits:
+                problems["clock"] = "The clock of the app's machine is behind. Timers and schedules wait until it is right."
+            if (note := self.state["note"]) and note["until"] > now:
+                problems["note"] = note["text"]
             age = now - self.state["hosts_at"]
             if not self.state["hosts_at"]:
-                problems["router"] = "The router has not sent its device list yet"
+                problems["router"] = ("The router has not sent its device list yet. It does so every minute once its scheduled task is "
+                                      "there: System > Scheduled Tasks on the router, see router/README.md.")
             elif age > LIST_LATE_SECONDS:
                 problems["router"] = (f"The router last sent its device list {int(age // 60)} minutes "
-                                      "ago. A device that changes address counts as not set up.")
+                                      "ago. Until it does, a device that gets another address may have the wrong profile. "
+                                      "If this stays, restart the router.")
             for text in problems.keys() - self.problems.keys():
                 print(problems[text], file=sys.stderr, flush=True)
             self.problems = problems
@@ -529,7 +736,7 @@ class Modes:
     def take_hosts(self, hints: object) -> None:
         if not isinstance(hints, dict):
             raise UserError("expected the router's host list")
-        hosts = {}
+        hosts, now = {}, int(time.time())
         for mac, hint in hints.items():
             if not re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", mac) or not isinstance(hint, dict):
                 continue
@@ -540,10 +747,22 @@ class Modes:
                     if ip in self.config.children_net:
                         ips.append(str(ip))
             name = str(hint.get("name") or "").split(".")[0][:40]
-            hosts[mac.lower()] = {"ips": sorted(ips), "name": name}
+            hosts[mac.lower()] = {"ips": sorted(ips), "name": name, "seen": now if ips else 0}
         with self.lock:
-            moved = hosts != self.state["hosts"]
-            self.state["hosts"], self.state["hosts_at"] = hosts, int(time.time())
+            # A router that has just started, or a device that sleeps, is no reason
+            # to take a device's profile away: it keeps its address for a while.
+            before, claimed = self.state["hosts"], {ip for host in hosts.values() for ip in host["ips"]}
+            for mac, host in before.items():
+                left = [ip for ip in host["ips"] if ip not in claimed]
+                seen = min(host.get("seen", now), now)
+                if left and seen > now - ADDRESS_SECONDS and not hosts.get(mac, {}).get("ips"):
+                    hosts[mac] = {"ips": left, "name": hosts.get(mac, host)["name"], "seen": seen}
+
+            def places(of: dict) -> dict:
+                return {mac: (host["ips"], host["name"]) for mac, host in of.items()}
+
+            moved = places(hosts) != places(before)
+            self.state["hosts"], self.state["hosts_at"] = hosts, now
             self.problems.pop("router", None)
             if moved:
                 self.save()
@@ -572,6 +791,8 @@ class Modes:
                         i for i in (self.default, *self.profiles) if i != mode)
                 device.update(mode=mode, until=until and int(until), then=until and then,
                               since=int(time.time()))
+                if not self.in_period(device):
+                    device["resume"] = None  # chosen by hand, with no period to end
 
     def set_schedule(self, data: dict) -> None:
         """Set a device's own schedule, or the shared one. It acts from its next
@@ -598,10 +819,13 @@ class Modes:
             self.start_afresh(self.entries())
 
     def start_afresh(self, devices: list[dict]) -> None:
-        """After a schedule is edited or switched, only its later changes count."""
+        """After a schedule is edited or switched, only its later changes count. The
+        exception is a period that a device was in and that is now over or gone: it
+        ends. With schedules off nothing ends, and `resume` waits."""
         for device in devices:
             device["since"] = int(time.time())
-            if not self.schedule_of(device):
+            if device["resume"] and self.state["schedules_on"] and device["follows"] and not self.in_period(device):
+                device["then" if device["until"] else "mode"] = device["resume"]
                 device["resume"] = None
 
     def put_device(self, data: dict) -> None:
@@ -635,27 +859,34 @@ class Modes:
     def start_pairing(self) -> None:
         with self.lock:
             self.pairing = {"code": f"{secrets.randbelow(10**6):06}", "ip": None, "mac": None,
-                            "ends": int(time.time()) + CODE_SECONDS, "tries": 0}
+                            "ends": int(time.time()) + CODE_SECONDS, "tries": {}}
 
     def current_pairing(self) -> dict | None:
         if self.pairing and self.pairing["ends"] < time.time():
             self.pairing = None
         if self.pairing and self.pairing["ip"] and not self.pairing["mac"]:
-            self.pairing["mac"] = self.mac_of(self.pairing["ip"])  # the list may come later
+            # Only from the router's latest list, which may come later: an address
+            # kept for a device that sleeps may be another's by now.
+            mac = self.mac_of(self.pairing["ip"])
+            if mac and self.state["hosts"][mac].get("seen") == self.state["hosts_at"]:
+                self.pairing["mac"] = mac
         return self.pairing
 
     def claim(self, ip: str, code: object) -> None:
         with self.lock:
+            if ip == str(self.config.router):
+                raise UserError("The router hides which device this is. Make the router's settings first, "
+                                "or tap Set up beside the device in the app")
             if ipaddress.ip_address(ip) not in self.config.children_net:
                 raise UserError("Open this page on the device you are setting up, "
                                 "connected to the children's network")
             pairing = self.current_pairing()
             if not pairing or pairing["ip"]:
                 raise UserError("No code is waiting. Ask for a new one.")
-            pairing["tries"] += 1
+            tries = pairing["tries"][ip] = pairing["tries"].get(ip, 0) + 1
+            if tries > CODE_TRIES:
+                raise UserError("Too many wrong codes from this device. Ask for a new one.", HTTPStatus.TOO_MANY_REQUESTS)
             if not hmac.compare_digest(pairing["code"], re.sub(r"\D", "", str(code))):
-                if pairing["tries"] >= CODE_TRIES:
-                    self.pairing = None
                 raise UserError("That is not the code. Check it and try again.")
             pairing["ip"] = ip
 
@@ -676,27 +907,36 @@ class Modes:
             sessions = self.state["sessions"]
             for key in [k for k, ends in sessions.items() if ends < now]:
                 del sessions[key]
-            sessions[hashlib.sha256(token.encode()).hexdigest()] = int(now + SESSION_SECONDS)
-            self.save()
+            sessions[self.session(token)] = int(now + SESSION_SECONDS)
+            with contextlib.suppress(OSError):  # a full disk must not keep anyone out
+                self.save()
         return token
 
     def logged_in(self, token: str) -> bool:
-        key = hashlib.sha256(token.encode()).hexdigest()
-        return self.state["sessions"].get(key, 0) > time.time()
+        return self.state["sessions"].get(self.session(token), 0) > time.time()
+
+    def session(self, token: str) -> str:
+        """What is kept of a session. With another password, none is valid."""
+        return hmac.new(self.config.password.encode(), token.encode(), "sha256").hexdigest()
 
     def log_out(self, token: str) -> None:
         with self.lock:
-            self.state["sessions"].pop(hashlib.sha256(token.encode()).hexdigest(), None)
+            self.state["sessions"].pop(self.session(token), None)
             self.save()
 
-    # Updates, which another program makes: see update.py
+    # Updates, which another program makes: see updater.py
 
     def updates(self) -> dict | None:
         """The installed version and the others, or None if install.sh was not used."""
         request, status = self.config.update_request, self.config.update_status
         if not request or not status.exists():
             return None
-        found = json.loads(status.read_text())
+        try:
+            found = json.loads(status.read_text())
+        except ValueError:
+            return None  # damaged; the updater writes a new one
+        if not found["installed"]:
+            return None  # the first installation has not succeeded yet
         doing = found["doing"]
         return {**found, "busy": request.exists() or bool(doing and doing["since"] > time.time() - UPDATE_SECONDS)}
 
@@ -735,8 +975,17 @@ class Modes:
                     "schedule": self.state["schedule"],
                     "clock": time.localtime().tm_hour * 60 + time.localtime().tm_min, "strangers": strangers,
                     "pairing": pairing, "problems": list(self.problems.values()),
-                    "setup_host": self.config.setup_host,
+                    "setup_url": self.setup_url(), "protection": self.protection,
                     "installed": updates and {**updates["installed"], "newer": len(updates["newer"])}}
+
+    def setup_url(self) -> str:
+        """Where a new device enters its code. The name is one of our rules, which
+        do nothing for a profile without lists."""
+        port = "" if self.config.port == 80 else f":{self.config.port}"
+        if not self.profiles[self.state["others"]["mode"]].lists or not (self.protection or {}).get("on") or "filtering" in self.problems:
+            with contextlib.suppress(UserError):
+                return f"http://{self.own_address()}{port}/setup"
+        return f"http://{self.config.setup_host}{port}"
 
     def device_view(self, ip: str) -> dict:
         """What a device may see about itself: its name, profile and timer."""
@@ -744,7 +993,8 @@ class Modes:
             mac = self.mac_of(ip)
             device = self.device(mac) if mac else None
             if not device:
-                return {"known": False}
+                pairing = self.current_pairing()
+                return {"known": False, "waiting": bool(pairing and pairing["ip"] == ip)}
             after = self.next_change(device)
             return {"known": True, "name": device["name"], "profile": self.profiles[device["mode"]].look(),
                     "next": after and {"at": after["at"], "name": self.profiles[after["mode"]].name}}
@@ -812,6 +1062,11 @@ class Handler(BaseHTTPRequestHandler):
             action()
         except UserError as exc:
             self.reply({"error": str(exc)}, exc.status)
+        except ConnectionError:
+            self.close_connection = True  # the browser went away
+        except OSError as exc:
+            print(f"{self.path}: {exc!r}", file=sys.stderr, flush=True)
+            self.reply({"error": f"The app could not save that: {exc.strerror}"}, 500)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
             print(f"{self.path}: {exc!r}", file=sys.stderr, flush=True)
             self.reply({"error": "That request does not make sense"}, 400)
@@ -873,6 +1128,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/modes": lambda: modes.set_modes(data.get("changes")),
             "/api/schedule": lambda: modes.set_schedule(data),
             "/api/schedules": lambda: modes.switch_schedules(bool(data["on"])),
+            "/api/protection": lambda: modes.set_protection(bool(data["on"]), data.get("minutes")),
             "/api/devices/put": lambda: modes.put_device(data),
             "/api/devices/remove": lambda: modes.remove_device(data.get("mac")),
             "/api/pairing/start": modes.start_pairing,
@@ -890,6 +1146,44 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(modes.view())
 
 
+class Server(ThreadingHTTPServer):
+    """Limits what one device, and one side of the router, can hold open: without
+    that a child's device could use up all connections, and stop the clock too."""
+    daemon_threads = True
+
+    def __init__(self, config: Config):
+        self.children = config.children_net
+        self.open: dict[socket.socket, tuple[str, float]] = {}
+        self.guard = threading.Lock()
+        super().__init__((config.listen, config.port), Handler)
+
+    def verify_request(self, request: socket.socket, client_address: tuple) -> bool:
+        ip = client_address[0]
+        with self.guard:
+            there = [other for other, _ in self.open.values()]
+            side = [other for other in there if self.behind(other) == self.behind(ip)]
+            if there.count(ip) >= CONNECTIONS or len(side) >= CONNECTIONS_SIDE:
+                return False
+            self.open[request] = (ip, time.monotonic())
+        return True
+
+    def behind(self, ip: str) -> bool:
+        return ipaddress.ip_address(ip) in self.children
+
+    def shutdown_request(self, request: socket.socket) -> None:
+        with self.guard:
+            self.open.pop(request, None)
+        super().shutdown_request(request)
+
+    def service_actions(self) -> None:
+        """Twice a second and after each connection: end those that take too long."""
+        with self.guard:
+            for request, (_, since) in self.open.items():
+                if since < time.monotonic() - CONNECTION_SECONDS:
+                    with contextlib.suppress(OSError):
+                        request.shutdown(socket.SHUT_RDWR)
+
+
 def check(path: Path) -> int:
     try:
         catalog = profiles.Profiles.load(path)
@@ -899,14 +1193,17 @@ def check(path: Path) -> int:
     print(f"{path}:")
     for p in catalog.by_id.values():
         opens = "everything opens" if p.only is None else ", ".join(s.name for s in p.only) or "nothing opens"
-        print(f"  {p.name}{' (default)' if p.id == catalog.default else ''}: {opens}")
+        blocks = [*p.block_sites, *p.block_services]
+        print(f"  {p.name}{' (default)' if p.id == catalog.default else ''}: {opens}{', except ' + ', '.join(blocks) if blocks else ''}")
     return 0
 
 
 def main() -> int:
     if sys.argv[1:] == ["check"]:
         return check(Path(os.environ.get("PROFILES") or profiles.FILE))
-    if sys.argv[1:]:
+    if sys.argv[1:] == ["check-settings"]:  # for install.sh, before it touches the app that runs
+        return check(Config.from_env().profiles_file)
+    if sys.argv[1:] not in ([], ["remove"]):
         print(__doc__, file=sys.stderr)
         return 2
     config = Config.from_env()
@@ -914,10 +1211,15 @@ def main() -> int:
         catalog = profiles.Profiles.load(config.profiles_file)
     except profiles.ProfileError as exc:
         raise SystemExit(str(exc)) from exc
-    Handler.modes = Modes(config, AdGuard(config), catalog)
-    threading.Thread(target=Handler.modes.run_clock, daemon=True).start()
-    server = ThreadingHTTPServer((config.listen, config.port), Handler)
-    server.daemon_threads = True
+    modes = Handler.modes = Modes(config, AdGuard(config), catalog)
+    if sys.argv[1:]:
+        try:
+            modes.leave_adguard()
+        except UserError as exc:
+            raise SystemExit(str(exc)) from exc
+        return 0
+    threading.Thread(target=modes.run_clock, daemon=True).start()
+    server = Server(config)
     print(f"listening on {config.listen}:{config.port}", flush=True)
     server.serve_forever()
     return 0

@@ -16,6 +16,15 @@ add or remove some.
 The app writes the rules into AdGuard. Nothing is pasted or set up there per
 profile.
 
+What should hold for every device belongs on AdGuard's own pages, which profiles
+follow unless they say otherwise. Give a profile a list of its own only for what
+differs, or the two lists have to be kept the same by hand.
+
+An allow rule on AdGuard's pages does not open a site under a profile with `only`,
+unless it has `$important`, as those that AdGuard's *Unblock* button writes. Its
+DNS allowlists do too, and so does a DNS rewrite, for its name. *What they do* in
+the app names them. The same goes for a site in `block_sites` or `block_services`.
+
 ## A profile
 
 ```json
