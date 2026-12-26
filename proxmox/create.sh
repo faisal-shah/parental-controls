@@ -133,7 +133,7 @@ if [[ ! ${var_yes:-} ]]; then
     whiptail --backtitle "$title" --title "$title" --yesno "Make container $var_id?
 
 Address     $var_ip, on $var_bridge
-Disk        4 GB on $var_storage; 512 MB memory, 1 core
+Disk        2 GB on $var_storage; 256 MB memory, 1 core
 AdGuard     $var_adguard
 Children    $var_children behind $var_router
 
@@ -152,7 +152,7 @@ fi
 say "Debian 12 template ready"
 
 pct create "$var_id" "$template" --hostname modes --unprivileged 1 --features nesting=1 --onboot 0 \
-    --cores 1 --memory 512 --swap 512 --rootfs "$var_storage:4" --timezone host \
+    --cores 1 --memory 256 --swap 256 --rootfs "$var_storage:2" --timezone host \
     --net0 "name=eth0,bridge=$var_bridge,ip=$var_ip,gw=$var_gateway${var_mac:+,hwaddr=$var_mac}${var_vlan:+,tag=$var_vlan}" \
     --tags parental-controls --description "UNFINISHED" >>"$log" 2>&1 ||
     fail "Proxmox could not make the container."

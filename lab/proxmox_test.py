@@ -170,6 +170,10 @@ def run(vm: Machine) -> None:
     vm.run("pct push 100 /root/request /run/modes/request; sleep 60")
     now = json.loads(vm.run("pct exec 100 -- cat /var/lib/modes-update/status.json"))
     check("and installed", now["installed"]["says"] == "Two" and now["result"]["ok"], now)
+    used = vm.run("pct exec 100 -- sh -c 'df -m / | tail -n 1; free -m; cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events'")
+    disk, memory = used.splitlines()[0].split(), used.split("Mem:")[1].split()
+    check("its disk is at most half full", int(disk[2]) * 2 <= int(disk[1]), used)
+    check("with memory to spare, and none was refused", int(memory[5]) * 3 > int(memory[0]) and "oom_kill 0" in used, used)
 
 
 def quoted(text: str) -> str:

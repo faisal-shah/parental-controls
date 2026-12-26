@@ -153,7 +153,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/faisal-shah/parental-con
 ```
 
 It asks for the addresses and logins, checks them, and makes an unprivileged
-Debian 12 container with the app in it: 1 core, 512 MB of memory, 4 GB of disk. If
+Debian 12 container with the app in it: 1 core, 256 MB of memory, 2 GB of disk. If
 a step fails it removes that container again. It can also give AdGuard's container
 the route that step 3 needs.
 
