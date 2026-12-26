@@ -1,0 +1,9 @@
+# install.sh puts this in /etc/systemd/system/.
+[Unit]
+Description=Start the Modes updater when the app asks
+
+[Path]
+PathExists=/run/modes/request
+
+[Install]
+WantedBy=multi-user.target

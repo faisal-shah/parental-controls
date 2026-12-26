@@ -38,6 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import profiles
+import update
 
 STATIC = Path(__file__).resolve().parent / "static"
 KINDS = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -67,6 +68,7 @@ CODE_TRIES = 10
 SESSION_SECONDS = 180 * 86400
 LIST_LATE_SECONDS = 180
 MAX_BODY = 512 * 1024
+UPDATE_SECONDS = 900  # what modes-update.service may take
 
 
 class UserError(Exception):
@@ -90,6 +92,8 @@ class Config:
     port: int
     setup_host: str
     profiles_file: Path
+    update_status: Path
+    update_request: Path | None
 
     @classmethod
     def from_env(cls) -> Config:
@@ -109,7 +113,9 @@ class Config:
                 Path(env.get("STATE_DIRECTORY", ".")) / "modes.json",
                 env.get("MODES_LISTEN", "0.0.0.0"), int(env.get("MODES_PORT", "80")),
                 env.get("SETUP_HOST", "setup.home.arpa"),
-                Path(env.get("PROFILES") or profiles.FILE))
+                Path(env.get("PROFILES") or profiles.FILE),
+                Path(env.get("MODES_UPDATE_STATUS") or update.STATUS),
+                Path(env["RUNTIME_DIRECTORY"]) / update.REQUEST.name if "RUNTIME_DIRECTORY" in env else None)
         except ValueError as exc:
             raise SystemExit(f"bad setting: {exc}") from exc
 
@@ -683,9 +689,35 @@ class Modes:
             self.state["sessions"].pop(hashlib.sha256(token.encode()).hexdigest(), None)
             self.save()
 
+    # Updates, which another program makes: see update.py
+
+    def updates(self) -> dict | None:
+        """The installed version and the others, or None if install.sh was not used."""
+        request, status = self.config.update_request, self.config.update_status
+        if not request or not status.exists():
+            return None
+        found = json.loads(status.read_text())
+        doing = found["doing"]
+        return {**found, "busy": request.exists() or bool(doing and doing["since"] > time.time() - UPDATE_SECONDS)}
+
+    def ask_updater(self, data: dict) -> None:
+        now = self.updates()
+        if not now:
+            raise UserError("This app was not installed with install.sh, so it cannot update itself")
+        if now["busy"]:
+            raise UserError("The updater is still busy", HTTPStatus.CONFLICT)
+        wanted = {"check": {}, "auto": {"on": bool(data.get("on"))}, "to": {"hash": str(data.get("hash"))}}
+        if data.get("do") not in wanted:
+            raise UserError("no such request")
+        request = self.config.update_request
+        temporary = request.with_suffix(".new")
+        temporary.write_text(json.dumps({"do": data["do"], **wanted[data["do"]]}))
+        temporary.replace(request)
+
     # What the pages show
 
     def view(self) -> dict:
+        updates = self.updates()
         with self.lock:
             now = self.addresses()
             hosts = self.state["hosts"]
@@ -703,7 +735,8 @@ class Modes:
                     "schedule": self.state["schedule"],
                     "clock": time.localtime().tm_hour * 60 + time.localtime().tm_min, "strangers": strangers,
                     "pairing": pairing, "problems": list(self.problems.values()),
-                    "setup_host": self.config.setup_host}
+                    "setup_host": self.config.setup_host,
+                    "installed": updates and {**updates["installed"], "newer": len(updates["newer"])}}
 
     def device_view(self, ip: str) -> dict:
         """What a device may see about itself: its name, profile and timer."""
@@ -805,6 +838,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/explain":
             self.need_login()
             self.reply(self.modes.explain())
+        elif path == "/api/updates":
+            self.need_login()
+            self.reply({"updates": self.modes.updates()})
         else:
             self.reply({"error": "no such page"}, 404)
 
@@ -842,6 +878,9 @@ class Handler(BaseHTTPRequestHandler):
             "/api/pairing/start": modes.start_pairing,
             "/api/pairing/stop": lambda: setattr(modes, "pairing", None),
         }
+        if self.path == "/api/updates":
+            modes.ask_updater(data)
+            return self.reply({"updates": modes.updates()})
         if self.path == "/api/logout":
             modes.log_out(self.token)
             return self.reply({"ok": True}, cookie="modes=; Path=/; Max-Age=0")

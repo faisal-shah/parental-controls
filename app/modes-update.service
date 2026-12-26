@@ -1,0 +1,10 @@
+# install.sh puts this in /etc/systemd/system/. Runs as root; the app does not.
+[Unit]
+Description=Update the Modes app, or look for updates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B @REPO@/app/update.py run
+TimeoutStartSec=15min

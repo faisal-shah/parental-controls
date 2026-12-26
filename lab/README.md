@@ -42,6 +42,7 @@ flowchart LR
 | `./resolve.py --domains FILE NAME...` | Shows what a list does to specific names |
 | `./youtube_probe.py --page URL --allow DOMAINS` | Tests whether an embedded YouTube video plays |
 | `./app_test.py --shots DIR` | Runs the app against the test AdGuard: pairing, switching, timers, schedules, failures, profiles it has never seen, and its pages in a browser. `HNW_AGH=VERSION:SHA256` with a fresh `HNW_STATE` tests another AdGuard |
+| `./install_test.py IMAGE` | Installs the app on a virtual [Debian 12](https://cloud.debian.org/images/cloud/bookworm/latest/), then updates it, goes back, and gives it releases that do not start; needs KVM and `genisoimage` |
 | `./devices.py IMAGE` | Runs the router settings, AdGuard and the app together on a network of virtual machines (`vmnet.py`); needs KVM and an [OpenWrt image](https://downloads.openwrt.org/releases/24.10.0/targets/x86/64/) |
 
 Exit status is 0 when everything passed.

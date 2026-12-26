@@ -27,19 +27,30 @@ fi
 PROFILES=$(sed -n 's/^PROFILES=//p' "$settings") python3 -B "$repo/app/server.py" check ||
     fail "Nothing was changed; the app keeps running as before."
 
-sed "s|@REPO@|$repo|" "$repo/app/modes.service" >/etc/systemd/system/modes.service
+for unit in modes.service modes-update.{service,path,timer}; do
+    sed "s|@REPO@|$repo|" "$repo/app/$unit" >"/etc/systemd/system/$unit"
+done
 systemctl daemon-reload
-systemctl enable --quiet modes
+systemctl enable --quiet modes modes-update.path modes-update.timer
 systemctl restart modes
 
+run() {
+    systemctl show --value --property=InvocationID modes
+}
 log() {
-    journalctl --quiet --output=cat "_SYSTEMD_INVOCATION_ID=$(systemctl show --value --property=InvocationID modes)"
+    journalctl --quiet --output=cat "_SYSTEMD_INVOCATION_ID=$1"
 }
 for _ in {1..10}; do
     sleep 1
-    if log | grep -q '^listening on'; then
-        sleep 2 # long enough for a first word with AdGuard
-        log
+    started=$(run)
+    if log "$started" | grep -q '^listening on'; then
+        sleep 2 # long enough for a first word with AdGuard, or to fall over
+        if [[ $(run) != "$started" ]] || ! systemctl --quiet is-active modes; then
+            break
+        fi
+        log "$started"
+        python3 -B "$repo/app/update.py" record || echo "Updating from the app will not work."
+        systemctl restart modes-update.path modes-update.timer
         echo "The app is running. Its clock, which schedules follow, says $(date '+%H:%M %Z')."
         exit 0
     fi

@@ -18,6 +18,12 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - Run `lab/app_test.py --shots DIR` after changing `app/`, and look at the
   pictures. Run `lab/devices.py` after changing `router/` or what the router
   sends the app.
+- Run `lab/install_test.py` after changing `app/install.sh`, `app/update.py` or a
+  systemd unit. A mistake there reaches every installation that updates itself.
+- An older version may have to run on newer state (going back): add fields to
+  `modes.json` and the updater's status file, do not rename or remove them.
+- Every push to the followed branch is a release. Its commit subject is what
+  people read in the app.
 - The app uses the standard library only and must run on Python 3.11.
 - The app is used mostly on phones: check 320 and 390 px, light and dark.
 - A device's "mode" in the code is the id of its profile. On screen say profile.

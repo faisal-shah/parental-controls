@@ -76,7 +76,8 @@ class App:
         env = {"PATH": "/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "STATE_DIRECTORY": str(self.state),
                "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": user,
                "ADGUARD_PASSWORD": password, "ROUTER_IP": ROUTER, "CHILDREN_NET": "127.0.1.0/24",
-               "MODES_PASSWORD": PASSWORD, "PROFILES": str(self.profiles), "MODES_PORT": str(self.port)}
+               "MODES_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
+               "RUNTIME_DIRECTORY": str(self.state), "MODES_UPDATE_STATUS": str(self.state / "status.json"), "MODES_PORT": str(self.port)}
         self.proc = subprocess.Popen(["setpriv", "--pdeathsig", "TERM", "/usr/bin/python3", str(APP)],
                                      env=env | {"MODES_LISTEN": "127.0.0.1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(100):
@@ -322,6 +323,69 @@ def run(server: agh.TestAGH, app: App) -> None:
     check("removing a device removes only its client", names - left == {"Red iPad"} and "Printer" in left, left)
 
 
+def version(number: int, says: str) -> dict:
+    return {"hash": f"{number:040x}", "number": number, "says": says, "at": 1798000000 + number * 40000}
+
+
+def updates(app: App) -> dict:
+    """The app's side of updating. lab/install_test.py tests the updater itself."""
+    print("Updates")
+    check("an app without the updater says so", app.call("/api/updates")[1] == {"updates": None}
+          and app.call("/api/updates", {"do": "check"})[0] == 400)
+    status = {"auto": True, "installed": version(57, "fix(app): keep the chosen time when a period moves"),
+              "newer": [version(59, "feat(profiles): open the school's new site"), version(58, "docs: explain site lists")],
+              "earlier": [version(n, f"feat: earlier change {n}") for n in (56, 55, 54)], "checked": int(time.time()) - 600,
+              "doing": None, "failed": None, "web": "https://github.com/example/parental-controls", "problem": None,
+              "result": {"ok": False, "text": "Version 58 did not start. The app is back on version 57.", "at": 1,
+                         "log": "profiles.json: profile \"study\": there is no site list \"khanacadmy\" in sites/"}}
+    (app.state / "status.json").write_text(json.dumps(status))
+    check("needs a login", app.call("/api/updates", headers={"Cookie": ""})[0] == 401)
+    check("the main page's data has the version", app.call("/api/state")[1]["installed"]["newer"] == 2)
+    check("an unknown request is refused", app.call("/api/updates", {"do": "rm"})[0] == 400)
+    check("a request is written for the updater", app.call("/api/updates", {"do": "to", "hash": "x", "more": 1})[1]["updates"]["busy"]
+          and json.loads((app.state / "request").read_text()) == {"do": "to", "hash": "x"})
+    check("one at a time", app.call("/api/updates", {"do": "check"})[0] == 409)
+    (app.state / "request").unlink()
+    return status
+
+
+def update_shots(app: App, status: dict, page: object, shot: object) -> None:
+    file, request = app.state / "status.json", app.state / "request"
+    page.goto(f"http://127.0.0.1:{app.port}/")
+    page.wait_for_selector("#about:has-text('Version 57. Update available')")
+    page.locator("#about").scroll_into_view_if_needed()
+    shot("phone-footer")
+    page.click("#about")
+    page.wait_for_selector(".now")
+    shot("phone-about")
+    page.locator(".rows [data-back]").last.scroll_into_view_if_needed()
+    page.locator("[data-back]").first.click()
+    shot("phone-about-back")
+    check("going back needs a second tap", not request.exists())
+    page.click(".main[data-to]")
+    page.wait_for_selector(".wait")
+    check("the button asks for the newest", json.loads(request.read_text())["hash"] == status["newer"][0]["hash"])
+    file.write_text(json.dumps(status | {"doing": {"number": 59, "since": time.time()}}))
+    request.unlink()
+    page.wait_for_selector(".wait:has-text('Installing version 59')")
+    shot("phone-about-busy")
+    app.stop()
+    file.write_text(json.dumps(status | {"installed": status["newer"][0], "newer": [], "earlier": [status["installed"], *status["earlier"]],
+                                         "result": {"ok": True, "text": "Updated to version 59.", "log": "", "at": 2}}))
+    page.wait_for_timeout(1500)
+    app.start()
+    page.wait_for_selector("#toast:has-text('Updated to version 59')", timeout=15000)
+    check("the page reloads by itself after an update", page.inner_text("#about") == "Version 59")
+    page.click("#about")
+    page.wait_for_selector(".now")
+    shot("phone-about-new")
+    page.set_viewport_size({"width": 320, "height": 640})
+    shot("small-about")
+    small = [b.evaluate("e => e.getBoundingClientRect().height") for b in page.locator("#sheet button:visible").all()]
+    check("its buttons are at least 44 px high", min(small) >= 44, min(small))
+    page.set_viewport_size({"width": 390, "height": 844})
+
+
 def other_profiles(server: agh.TestAGH, app: App) -> None:
     """The app takes another profiles.json, and a device's old profile is gone."""
     print("Someone else's profiles")
@@ -409,7 +473,7 @@ def other_shots(app: App, folder: Path) -> None:
     check("no script errors", not errors, errors)
 
 
-def shots(app: App, folder: Path) -> None:
+def shots(app: App, folder: Path, status: dict) -> None:
     from playwright.sync_api import sync_playwright
 
     from harness import CHROME_DIR
@@ -424,7 +488,8 @@ def shots(app: App, folder: Path) -> None:
                                     has_touch=True, is_mobile=True)
         page = phone.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
-        page.on("console", lambda m: m.type == "error" and "401" not in m.text and errors.append(m.text))
+        page.on("console", lambda m: m.type == "error" and "401" not in m.text
+                and "CONNECTION_REFUSED" not in m.text and errors.append(m.text))
 
         def shot(name: str) -> None:
             page.wait_for_timeout(400)
@@ -536,6 +601,7 @@ def shots(app: App, folder: Path) -> None:
         small = [b.evaluate("e => e.getBoundingClientRect().height") for b in page.locator("#app button:visible").all()]
         check("every button is at least 44 px high", min(small) >= 44, min(small))
         page.set_viewport_size({"width": 390, "height": 844})
+        update_shots(app, status, page, shot)
         page.goto(f"http://127.0.0.1:{app.port}/setup")
         page.wait_for_selector("#code")
         shot("device-setup")
@@ -556,8 +622,9 @@ def main() -> int:
         app = App(server, Path(state))
         try:
             run(server, app)
+            status = updates(app)
             if args.shots:
-                shots(app, args.shots)
+                shots(app, args.shots, status)
             other_profiles(server, app)
             if args.shots:
                 other_shots(app, args.shots)

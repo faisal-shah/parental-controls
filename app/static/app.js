@@ -79,7 +79,7 @@ function draw() {
   const apart = Math.abs(state.clock - nowMinutes());
   if (Math.min(apart, 1440 - apart) > 10)
     problems.push(`The app's clock says ${dayTime(state.clock)} and this device says ${dayTime(nowMinutes())}. Schedules follow the app's clock.`);
-  const key = JSON.stringify([state.profiles, devices, others, strangers, problems, state.schedules_on, state.schedule, Math.floor(nowMinutes() / 10)]);
+  const key = JSON.stringify([state.installed, state.profiles, devices, others, strangers, problems, state.schedules_on, state.schedule, Math.floor(nowMinutes() / 10)]);
   if (key === drawn) return;
   drawn = key;
   const focus = document.activeElement?.id;
@@ -96,6 +96,9 @@ function draw() {
     <p class="soft">These are on the network and follow Everything else.</p>
     <ul class="rows">${strangers.map(d => `<li><div><b>${esc(d.name || "Unnamed device")}</b><small>${esc(d.ip)}</small></div>
       <button class="plain" data-stranger="${esc(d.mac)}">Set up</button></li>`).join("")}</ul>` : "";
+  const {installed} = state;
+  $("about").hidden = !installed;
+  if (installed) $("about").innerHTML = `Version ${installed.number}${installed.newer ? ". <b>Update available</b>" : ""}`;
   if (focus && document.activeElement === document.body) $(focus)?.focus({preventScroll: true});
 }
 
@@ -232,8 +235,9 @@ const privateMac = mac => "26ae".includes(mac[1]);
 function sure(button, text, action) {
   if (button.dataset.sure) return action();
   button.dataset.sure = 1;
+  const before = button.textContent;
   button.textContent = text;
-  setTimeout(() => { if (button.isConnected) { delete button.dataset.sure; button.textContent = "Remove"; } }, 5000);
+  setTimeout(() => { if (button.isConnected) { delete button.dataset.sure; button.textContent = before; } }, 5000);
 }
 
 function deviceSheet(device) {
@@ -305,6 +309,7 @@ document.addEventListener("click", e => {
   else if (stranger) deviceSheet(state.strangers.find(d => d.mac === stranger));
   else if (b.id === "add-top" || b.id === "add-bottom" || "add" in b.dataset) pairSheet();
   else if (b.id === "explain") explainSheet();
+  else if (b.id === "about") updateSheet();
   else if (b.id === "log-out") api("logout", {}).catch(() => {}).then(askLogin);
 });
 
@@ -526,6 +531,78 @@ async function explainSheet() {
   see(facts.default);
 }
 
+// The app's own version, updates, and the way back
+
+async function updateSheet() {
+  let now, timer = 0;
+  try {
+    now = (await api("updates")).updates;
+  } catch (error) {
+    return failed(error);
+  }
+  const start = now.installed.hash;
+  const day = at => new Date(at * 1000).toLocaleDateString([], {day: "numeric", month: "short", year: "numeric"});
+  const commit = c => {
+    const short = c.hash.slice(0, 7);
+    return now.web ? `<a href="${esc(now.web)}/commit/${c.hash}" target="_blank" rel="noopener">${short}</a>` : short;
+  };
+  const row = (c, button = "") => `<li><div><b>${esc(c.says)}</b><small>Version ${c.number}, ${day(c.at)}, ${commit(c)}</small></div>${button}</li>`;
+  const render = () => {
+    const top = $("sheet").scrollTop, {installed, newer, earlier, doing, result, busy} = now;
+    const newest = newer[0];
+    sheet("About this app", `<div class="now"><b>Version ${installed.number}</b><span>${day(installed.at)}, ${commit(installed)}</span><span class="soft">${esc(installed.says)}</span></div>
+      ${busy ? `<p class="wait">${doing ? `Installing version ${doing.number}. The app restarts, so this page may pause` : "Working on it"}</p>`
+        : result ? `<div class="said ${result.ok ? "" : "bad"}"><p>${esc(result.text)}</p>${result.log ? `<details><summary>What it said</summary><pre>${esc(result.log)}</pre></details>` : ""}</div>` : ""}
+      ${now.problem ? `<div class="said bad"><p>${esc(now.problem)}</p></div>` : ""}
+      ${newest ? `<h3>${plural(newer.length, "newer version")}</h3><ul class="rows">${newer.slice(0, 10).map(c => row(c)).join("")}</ul>
+        <button class="main" data-to="${newest.hash}">Update to version ${newest.number}</button>`
+        : now.problem ? "" : `<p>${now.checked ? `This is the newest version. Last checked ${clockTime(now.checked)}.` : "Not checked for updates yet."}</p>`}
+      <button class="plain" id="check">Check for updates</button>
+      <div>${toggle("auto", now.auto, "Update automatically")}
+        <p class="soft">Every night around 4 AM. If a new version does not start, the app goes back by itself.</p></div>
+      ${earlier.length ? `<h3>Go back to an earlier version</h3><p class="soft">It brings back that version's profiles too. Your devices and schedules stay.${now.auto ? " Automatic updates then switch off, so that it stays there." : ""}</p>
+        <ul class="rows">${earlier.map(c => row(c, `<button class="plain" data-to="${c.hash}" data-back>Go back</button>`)).join("")}</ul>` : ""}`,
+      {closed: () => clearTimeout(timer)});
+    $("sheet").scrollTop = top;
+    const body = $("sheet-body");
+    body.querySelectorAll("[data-to], #check, #auto").forEach(b => { b.disabled = busy; });
+    body.querySelectorAll("[data-to]").forEach(b => {
+      const go = () => ask({do: "to", hash: b.dataset.to});
+      b.onclick = () => "back" in b.dataset ? sure(b, "Tap again", go) : go();
+    });
+    $("check").onclick = () => ask({do: "check"});
+    $("auto").onclick = () => ask({do: "auto", on: !now.auto});
+  };
+  const take = next => {
+    if (next.installed.hash !== start) {  // the page may be new too
+      sessionStorage.setItem("said", next.result?.text || "");
+      return location.reload();
+    }
+    const changed = JSON.stringify(next) !== JSON.stringify(now);
+    now = next;
+    if (changed) render();
+    clearTimeout(timer);
+    timer = setTimeout(watch, now.busy ? 1000 : 10000);
+  };
+  const watch = async () => {
+    try {
+      take((await api("updates")).updates);
+    } catch {
+      timer = setTimeout(watch, 1000);  // it is restarting
+    }
+  };
+  const ask = async request => {
+    try {
+      take((await api("updates", request)).updates);
+      $("sheet").scrollTop = 0;
+    } catch (error) {
+      failed(error);
+    }
+  };
+  render();
+  timer = setTimeout(watch, 1000);
+}
+
 function askLogin() {
   if ($("sheet").open) closeSheet();
   state = null;
@@ -560,5 +637,8 @@ async function refresh() {
   }
   next = setTimeout(refresh, state?.pairing ? 1500 : 10000);
 }
+const said = sessionStorage.getItem("said");
+sessionStorage.removeItem("said");
+if (said) toast(said);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 refresh();

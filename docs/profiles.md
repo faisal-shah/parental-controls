@@ -10,7 +10,8 @@ add or remove some.
    `PROFILES` in `/etc/modes.env` at it. The copy must be readable by everyone
    on that machine, because the app does not run as root.
 2. `python3 app/server.py check` finds mistakes and says where they are.
-3. On the server: `git pull && app/install.sh`.
+3. Push it, and update in the app: *Version*, at the foot of the page. With a
+   copy elsewhere, run `app/install.sh` on the server.
 
 The app writes the rules into AdGuard. Nothing is pasted or set up there per
 profile.

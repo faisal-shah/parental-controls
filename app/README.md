@@ -13,7 +13,8 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `static/index.html`, `app.js` | The parent's page |
 | `static/setup.html`, `setup.js` | The page a child's device opens |
 | `static/profile.js`, `app.css`, `pictures/` | How a profile looks, for both |
-| `install.sh`, `modes.service`, `modes.env.example` | Installing and updating |
+| `install.sh`, `modes.service`, `modes.env.example` | Installing |
+| `update.py`, `modes-update.service`, `.path`, `.timer` | Updating and going back, from the page or at night |
 
 ## Install and update
 
@@ -28,8 +29,8 @@ timedatectl set-timezone Region/City       # schedules use this machine's clock
 app/install.sh                             # starts the app
 ```
 
-Then open `http://APP_IP/` and log in. To update, or after changing
-`/etc/modes.env`:
+Then open `http://APP_IP/` and log in. Updates are made in the app, below. After
+changing `/etc/modes.env`, or to update by hand:
 
 ```sh
 cd /opt/parental-controls && git pull && app/install.sh
@@ -37,12 +38,48 @@ cd /opt/parental-controls && git pull && app/install.sh
 
 `install.sh` checks the profiles first. If there is a mistake it says where, and
 the running app is left alone. A restart takes about a second and AdGuard keeps
-filtering meanwhile. Pages that are open reload themselves. To go back, `git
-checkout` an older commit and run it again.
+filtering meanwhile. Pages that are open reload themselves.
 
 If the service fails with `status=226/NAMESPACE` in a Proxmox container, turn on
 the container's Nesting option. If AdGuard's own page is on port 80 of the same
 machine, set `MODES_PORT`; the setup page's address then needs the port too.
+
+## Versions and updates
+
+*Version N*, at the foot of the page, shows the running version with its git
+commit, what is newer, and the last ten versions to go back to. A version is a
+commit on the branch the clone follows; its number is its place in the history.
+
+```mermaid
+sequenceDiagram
+    participant P as Page
+    participant A as App, no rights
+    participant U as update.py, root
+    participant G as GitHub
+    P->>A: update to version 13
+    A->>U: request file in /run/modes
+    Note over U: systemd starts it for the file,<br/>and every night around 4 AM
+    U->>G: git fetch, when checking
+    U->>U: is it in the branch's history?
+    U->>A: put it in place, install.sh, restart
+    alt it does not start
+        U->>A: put the version before back, restart
+    end
+    U-->>P: what happened, through the status file
+```
+
+- **Automatic updates** are off until switched on. They then install the newest
+  version at night. One that did not start is not tried again.
+- **Going back** also brings back that version's `profiles.json`, and switches
+  automatic updates off. Devices and schedules stay. Versions from before
+  `update.py` existed are not offered.
+- **Files edited on the server** are never overwritten; the update is refused and
+  names them. Keep changes in a fork, or use `PROFILES`.
+- Whoever can push to the repo the clone follows can run code as root on this
+  machine once an update is installed. Protect that account, or follow a fork
+  that you update yourself.
+
+`journalctl -u modes-update` has the updater's log.
 
 ## What it does in AdGuard
 
@@ -104,6 +141,8 @@ The *Schedules* switch turns all of them off; each device has a switch too.
 
 - State is one file, `/var/lib/modes/modes.json`. Delete it to start over.
 - The page is plain HTTP, for a home network. Do not expose it to the internet.
+- The app runs without rights of its own. It cannot update itself, only ask
+  `update.py`, which takes nothing but a version from the branch's history.
 - One password. Eight wrong tries from an address lock
   it out for five minutes. A login lasts 180 days on a device.
 - `/etc/modes.env` holds that password and AdGuard's administrator password. Only

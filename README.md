@@ -54,12 +54,14 @@ has no other DNS.
 
 ## What is yours and what is the repo's
 
-The repo holds nothing about a particular network, so an update is a `git pull`.
+The repo holds nothing about a particular network, so every installation can
+follow it as it is.
 
 | On your own machines only | Holds |
 |---|---|
 | `/etc/modes.env` | AdGuard's address and login, the router's address, the children's network, the app's password |
 | `/var/lib/modes/` | Your devices, their profiles and schedules. The app writes it |
+| `/var/lib/modes-update/` | The installed version and whether to update automatically |
 | `PROFILES=` in `/etc/modes.env` | Optional: a `profiles.json` of your own, elsewhere |
 | AdGuard and the router | Their settings, from the steps below |
 
@@ -146,8 +148,8 @@ git clone https://github.com/faisal-shah/parental-controls /opt/parental-control
 /opt/parental-controls/app/install.sh    # creates /etc/modes.env; fill it in, then run again
 ```
 
-[app/README.md](app/README.md) has the details. Update with `git pull`, then
-`app/install.sh`. Until step 3 the app cannot tell devices apart.
+[app/README.md](app/README.md) has the details. The app shows its version, and can
+update itself, by hand or every night, and go back. Until step 3 the app cannot tell devices apart.
 
 ### 3. The router
 
@@ -196,6 +198,7 @@ to install.
 | Changed | Run |
 |---|---|
 | `app/` | `lab/app_test.py --shots DIR` |
+| `app/install.sh`, `app/update.py`, `app/modes*` | `lab/install_test.py IMAGE` |
 | `profiles.json` | `app/server.py check` |
 | `router/`, or how the app talks to the router | `lab/devices.py IMAGE` |
 | `browsers/*.json` | `browsers/build-mac.py` |

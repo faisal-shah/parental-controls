@@ -1,0 +1,11 @@
+# install.sh puts this in /etc/systemd/system/.
+[Unit]
+Description=Look for updates of the Modes app every night
+
+[Timer]
+OnCalendar=*-*-* 04:00
+RandomizedDelaySec=30min
+Persistent=yes
+
+[Install]
+WantedBy=timers.target
