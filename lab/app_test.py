@@ -5,8 +5,8 @@
 # ///
 """Test the Modes app against a private AdGuard Home, on loopback only.
 
-Addresses in 127.0.1.0/24 stand for the children's network and 127.0.0.5 for
-their router. Every profile is checked by asking AdGuard for names as the device.
+Addresses in 127.0.1.0/24 stand for the router's own network and 127.0.0.5 for
+the router's own lookups. Files stand for its lists of devices, and a script for ubus. Every profile is checked by asking AdGuard for names as the device.
 
     ./app_test.py                 the checks
     ./app_test.py --shots DIR     also use the pages in a browser, with pictures
@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT / "app"))
 import server as server_app
 
 APP = ROOT / "app" / "server.py"
-ROUTER, PASSWORD = "127.0.0.5", "correct horse battery"
+OUTSIDE, PASSWORD = "127.0.0.5", "correct horse battery"
 IPAD = ("16:00:00:00:00:01", "127.0.1.11")
 LAPTOP = ("5c:00:00:00:00:02", "127.0.1.12")
 PHONE = ("5c:00:00:00:00:03", "127.0.1.13")
@@ -74,16 +74,25 @@ class App:
         self.server, self.state, self.cookie = server, state, ""
         self.port = agh.free_port()
         self.profiles = ROOT / "profiles.json"
+        self.leases, self.neighbours, self.run = state / "leases", state / "arp", state / "run"
+        self.neighbours.write_text("")
+        self.run.mkdir()
+        ubus = state / "bin/ubus"
+        ubus.parent.mkdir()
+        ubus.write_text(f'#!/bin/sh\necho "$@" >>{state}/ubus.log\n[ ! -e {state}/ubus-refuses ] || {{ echo "Permission denied" >&2; exit 4; }}\n'
+                        f'! grep -qs check {self.run}/request || rm {self.run}/request\n')
+        ubus.chmod(0o755)
         self.start()
 
     def start(self) -> None:
-        env = {"PATH": "/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "STATE_DIRECTORY": str(self.state),
+        env = {"PATH": f"{self.state}/bin:/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "MODES_STATE": str(self.state / "modes.json"),
                "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": self.server.user,
-               "ADGUARD_PASSWORD": self.server.password, "ROUTER_IP": ROUTER, "CHILDREN_NET": "127.0.1.0/24",
+               "ADGUARD_PASSWORD": self.server.password, "LAN": "127.0.1.1/24",
                "MODES_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
-               "RUNTIME_DIRECTORY": str(self.state), "MODES_UPDATE_STATUS": str(self.state / "status.json"), "MODES_PORT": str(self.port)}
+               "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours),
+               "MODES_STATUS": str(self.state / "status.json"), "MODES_REQUEST": str(self.run / "request"), "MODES_PORT": str(self.port)}
         self.proc = subprocess.Popen(["setpriv", "--pdeathsig", "TERM", "/usr/bin/python3", str(APP)],
-                                     env=env | {"MODES_LISTEN": "127.0.0.1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(100):
             with contextlib.suppress(OSError):
                 socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
@@ -96,12 +105,11 @@ class App:
         self.proc.wait(timeout=10)
 
     def call(self, path: str, body: object = None, source: str = "127.0.0.9",
-             headers: dict | None = None, chunked: bool = False) -> tuple[int, dict]:
+             headers: dict | None = None) -> tuple[int, dict]:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15, source_address=(source, 0))
         send = {"Content-Type": "application/json", "Cookie": self.cookie} | (headers or {})
         data = None if body is None else json.dumps(body).encode()
-        conn.request("GET" if body is None else "POST", path, iter([data]) if chunked else data,
-                     send, encode_chunked=chunked)
+        conn.request("GET" if body is None else "POST", path, data, send)
         reply = conn.getresponse()
         data = reply.read()
         if found := re.match(r"(modes=[^;]+)", reply.getheader("Set-Cookie") or ""):
@@ -109,12 +117,15 @@ class App:
         conn.close()
         return reply.status, json.loads(data) if data[:1] == b"{" else {"page": data.decode(errors="replace")}
 
-    def hosts(self, *devices: tuple[str, str, str]) -> int:
-        """Send the router's list, in the form luci-rpc getHostHints gives."""
-        hints = {mac.upper(): {"ipaddrs": [ip], "ip6addrs": [], "name": f"{name}.lan"} for mac, ip, name in devices}
-        hints["02:00:00:00:00:FE"] = {"ipaddrs": ["127.0.1.1"], "name": "router.lan"}
-        return self.call("/router/devices", hints, ROUTER,
-                         {"Transfer-Encoding": "chunked"}, chunked=True)[0]  # as uclient-fetch does
+    def hosts(self, *devices: tuple[str, str, str], quiet: tuple[str, ...] = ()) -> None:
+        """What is on the network: the DHCP server's leases, and who has just been heard
+        from. An address in `quiet` has no lease. Waits until the app has looked."""
+        self.leases.write_text("".join(f"1798000000 {mac} {ip} {name} 01:{mac}\n" for mac, ip, name in devices if ip not in quiet)
+                               + "duid 00:01:00:01:2f\n1798000000 1a2b3c 0001 * 00:01:00:01\n")
+        self.neighbours.write_text("IP address HW type Flags HW address Mask Device\n127.0.0.1 0x1 0x2 02:00:00:00:00:fe * wan\n"
+                                   "127.0.1.200 0x1 0x0 00:00:00:00:00:00 * br-lan\n"
+                                   + "".join(f"{ip} 0x1 0x2 {mac} * br-lan\n" for mac, ip, _ in devices))
+        time.sleep(1.6)
 
 
 def answer(server: agh.TestAGH, name: str, source: str) -> str:
@@ -141,29 +152,29 @@ def run(server: agh.TestAGH, app: App) -> None:
           app.call("/api/login", {"password": PASSWORD}, headers={"Content-Type": "text/plain"})[0] == 415)
     check("right password accepted", app.call("/api/login", {"password": PASSWORD})[0] == 200)
     check("a huge request is refused", app.call("/api/login", {"password": "x" * 600_000})[0] == 413)
-    check("only the router may send the device list", app.call("/router/devices", {}, "127.0.1.11")[0] == 403)
+    check("nobody can send a device list", app.call("/router/devices", {}, OUTSIDE)[0] == 404)
     check("files outside static/ are not served", app.call("/../server.py")[0] == 404)
     for _ in range(8):
         app.call("/api/login", {"password": "guess"}, "127.0.1.99")
     check("guessing is stopped", app.call("/api/login", {"password": PASSWORD}, "127.0.1.99")[0] == 429)
 
     print("Before anything is set up")
-    check("the router's list is taken", app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel")) == 200)
+    app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
     state = app.call("/api/state")[1]
-    check("the three devices are listed, the router is not", len(state["strangers"]) == 3, state["strangers"])
+    check("the three devices are listed", [d["name"] for d in state["strangers"]] == ["iPad", "laptop", "Pixel"], state["strangers"])
     expect(server, "an unknown device", IPAD[1], "adguard")
     app.call("/api/modes", {"changes": [{"mac": "others", "mode": "study"}]})
     expect(server, "an unknown device, Everything else on study", IPAD[1], "study")
-    expect(server, "the router's own lookups then", ROUTER, "adguard")
+    expect(server, "the router's own lookups then", OUTSIDE, "adguard")
 
     print("Pairing with a code")
     state = app.call("/api/pairing/start", {})[1]
     code = state["pairing"]["code"]
     wrong = f"{(int(code) + 1) % 10**6:06}"
     check("a wrong code is refused", app.call("/api/claim", {"code": wrong}, IPAD[1])[0] == 400)
-    check("a device outside the children's network is refused", app.call("/api/claim", {"code": code})[0] == 400)
-    hidden = app.call("/api/claim", {"code": code}, ROUTER)
-    check("a device that the router hides is told so", hidden[0] == 400 and "router hides" in hidden[1]["error"], hidden)
+    check("a device outside the network is refused", app.call("/api/claim", {"code": code})[0] == 400)
+    said = app.call("/api/claim", {"code": code}, "127.0.1.99")
+    check("one whose address is not in the router's lists is told so", said[0] == 400 and "Wi-Fi off and on" in said[1]["error"], said)
     guesses = [app.call("/api/claim", {"code": wrong}, "127.0.1.98")[0] for _ in range(12)]
     check("one device that guesses is stopped", guesses == [400] * 10 + [429] * 2, guesses)
     check("the right code is taken", app.call("/api/claim", {"code": f"{code[:3]} {code[3:]}"}, IPAD[1])[0] == 200)
@@ -177,10 +188,8 @@ def run(server: agh.TestAGH, app: App) -> None:
           app.call("/api/device", source=IPAD[1])[1] == {"known": True, "name": "Blue iPad", "next": None, "profile": {
               "id": "study", "name": "Study", "says": "A short list of sites, and nothing else.",
               "color": "#17594a", "picture": "/pictures/book.svg"}})
-    page = app.call("/", headers={"Host": "setup.home.arpa"})[1]["page"]
-    check("setup.home.arpa opens the setup page", "Set up this device" in page)
-    check("and AdGuard sends an unknown device there", "127.0.0.1" in str(dns.query.udp(
-        dns.message.make_query("setup.home.arpa", "A"), "127.0.0.1", port=server.dns_port, source=PHONE[1]).answer))
+    check("the parent's page gives the setup page's address", state["setup_url"] == f"http://127.0.1.1:{app.port}/setup", state["setup_url"])
+    check("and that opens", "Set up this device" in app.call("/setup")[1]["page"])
 
     ipad, laptop = IPAD[0], LAPTOP[0]
     print("Switching")
@@ -276,6 +285,8 @@ def run(server: agh.TestAGH, app: App) -> None:
     expect(server, "the two swap: the laptop", "127.0.1.21", "study")
     app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (PHONE[0], IPAD[1], "Pixel"))
     expect(server, "an address two devices claim", IPAD[1], "study")
+    app.hosts((*IPAD, "iPad"), (LAPTOP[0], "127.0.1.23", "*"), quiet=("127.0.1.23",))
+    expect(server, "a device with a fixed address, which has no lease", "127.0.1.23", "study")
     app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
 
     print("Names and removing")
@@ -311,13 +322,19 @@ def run(server: agh.TestAGH, app: App) -> None:
     status, state = app.call("/api/state")
     check("still logged in, devices remembered", status == 200 and len(state["devices"]) == 1, state)
     server.api("clients/delete", {"name": "Red iPad"})
-    app.hosts((*IPAD, "iPad2"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
+
+    def repaired() -> None:  # sooner than its next round
+        app.stop()
+        app.start()
+        time.sleep(FIRST_ROUND)
+
+    repaired()
     expect(server, "a client deleted in AdGuard comes back", IPAD[1], "adguard-off")
     time.sleep(2)
     check("no problems reported", app.call("/api/state")[1]["problems"] == [], app.call("/api/state")[1]["problems"])
     rules = server.api("filtering/status")["user_rules"]
     server.api("filtering/set_rules", {"rules": ["||mine.example^", *rules[:2], "", "@@||mine2.example^"]})
-    app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
+    repaired()
     expect(server, "rules spoilt in AdGuard's page come back", LAPTOP[1], "study")
     now = server.api("filtering/status")["user_rules"]
     check("and a person's own rules stay", sorted(now) == sorted([*rules, "||mine.example^", "", "@@||mine2.example^"]), now)
@@ -329,7 +346,6 @@ def run(server: agh.TestAGH, app: App) -> None:
           app.call("/api/state")[1]["problems"] == [server_app.PROTECTION_OFF])
     switch = lambda: app.call("/api/state")[1]["protection"]
     check("and its switch in the app is off", switch() == {"on": False, "until": None}, switch())
-    check("a new device is then given an address, not a name", "setup" not in app.call("/api/state")[1]["setup_url"].split("/")[2], app.call("/api/state")[1]["setup_url"])
     now = app.call("/api/protection", {"on": True})[1]
     check("the app switches it on", now["protection"]["on"] and not now["problems"] and server.api("status")["protection_enabled"], now["protection"])
     expect(server, "and study holds again", LAPTOP[1], "study")
@@ -387,7 +403,7 @@ def trouble(server: agh.TestAGH, app: App) -> None:
 
     mode("others", "adguard")
     app.hosts()
-    expect(server, "the iPad after an empty list from the router", IPAD[1], "study")
+    expect(server, "the iPad after it leaves the network", IPAD[1], "study")
     check("its address is still shown", app.call("/api/state")[1]["devices"][0]["ip"] == IPAD[1])
     app.hosts((*IPAD, "iPad"), (LAPTOP[0], IPAD[1], "laptop"))
     check("two devices with one address are reported", "the same address" in problems())
@@ -429,27 +445,15 @@ def trouble(server: agh.TestAGH, app: App) -> None:
     app.stop()
     data = json.loads(state.read_text())
     minute = (time.localtime().tm_hour * 60 + time.localtime().tm_min - 5) % 1440
-    data["devices"][0] |= {"since": int(time.time()) + 90000, "follows": True,
+    data["devices"][0] |= {"since": int(time.time()) - 3600, "follows": True,
                            "schedule": sorted([{"at": minute, "mode": "adguard-off"}, {"at": (minute + 600) % 1440, "mode": None}],
                                               key=lambda c: c["at"])}
-    state.write_text(json.dumps(data))
-    app.start()
-    time.sleep(FIRST_ROUND)
-    check("a time from a clock that was ahead is corrected", json.loads(state.read_text())["devices"][0]["since"] <= time.time())
-    app.stop()
-    data["devices"][0]["since"] = int(time.time()) - 3600
     state.write_text(json.dumps(data))
     app.start()
     time.sleep(FIRST_ROUND)
     app.call("/api/schedules", {"on": False})
     now = app.call("/api/schedules", {"on": True})[1]["devices"][0]
     check("schedules off and on within a period: it still ends", now["mode"] == "adguard-off" and now["next"] and now["next"]["mode"] == "study", now)
-
-    mode("others", "adguard-off")
-    now = app.call("/api/state")[1]
-    check("with no filter for new devices, the setup page has a numeric address", now["setup_url"] == f"http://127.0.0.1:{app.port}/setup", now["setup_url"])
-    mode("others", "study")
-    check("else its name", app.call("/api/state")[1]["setup_url"].startswith("http://setup.home.arpa"))
 
     app.stop()
     state.unlink()
@@ -517,10 +521,6 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     said = problems()
     check("and is named", "client Left over decides" in said and "first set up here" in said, said)
     server.api("clients/delete", {"name": "Left over"})
-    server.api("clients/add", {"name": "Kids router", "ids": [ROUTER], **basic})
-    said = problems()
-    check("a client for the children's router is named", "Kids router is the children's router" in said and "Once apply.sh has run" in said, said)
-    server.api("clients/delete", {"name": "Kids router"})
     server.api("clients/add", {"name": "Far printer", "ids": ["127.0.3.8"], **basic})
     check("a client elsewhere is not", problems() == "", problems())
     server.api("clients/delete", {"name": "Far printer"})
@@ -547,27 +547,14 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     server.api("filtering/config", {"enabled": False, "interval": 24})
     said = problems()
     check("AdGuard's filtering switched off is named", "filtering is switched off" in said and not app.call("/api/explain")[1]["filtering"], said)
-    check("and new devices get an address that works", "home.arpa" not in app.call("/api/state")[1]["setup_url"], app.call("/api/state")[1]["setup_url"])
     server.api("filtering/config", {"enabled": True, "interval": 24})
-    check("on again, all is well", problems() == "" and "home.arpa" in app.call("/api/state")[1]["setup_url"], app.call("/api/state")[1]["setup_url"])
+    check("on again, all is well", problems() == "")
 
     have = next(c for c in server.api("clients")["clients"] if c["name"] == "Tablet")
     server.api("clients/update", {"name": "Tablet", "data": {**have, "upstreams": ["8.8.8.8"]}})
     problems()
     have = next(c for c in server.api("clients")["clients"] if c["name"] == "Tablet")
     check("a DNS server set for one device is taken out", not have["upstreams"], have)
-
-    print("A router that hides its devices")
-    server.api("querylog_clear", {})
-    for i in range(20):
-        answer(server, f"own{i}.example", ROUTER)
-    check("what the router looks up for itself is no reason to warn", problems() == "", problems())
-    for i in range(20):
-        answer(server, f"theirs{i}.example", ROUTER)
-    said = problems()
-    check("many lookups from the router and none from a device are", "No profile has any effect" in said, said)
-    answer(server, SCHOOL, IPAD[1])
-    check("until a device is seen", problems() == "", problems())
 
     print("A clock that is behind, and a profile that is gone")
     app.stop()
@@ -576,8 +563,7 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     minute = (time.localtime().tm_hour * 60 + time.localtime().tm_min - 30) % 1440
     tablet = next(d for d in data["devices"] if d["name"] == "Tablet")
     tablet |= {"schedule": sorted([{"at": minute, "mode": "adguard-off"}, {"at": (minute + 120) % 1440, "mode": None}], key=lambda c: c["at"]),
-               "since": int(time.time()) + 90_000, "mode": "study", "resume": "study"}
-    data["hosts_at"] = int(time.time()) + 90_000  # so this clock is a day behind
+               "since": int(time.time()) + 90_000, "mode": "study", "resume": "study"}  # by a clock that is a day behind
     file.write_text(json.dumps(data))
     app.start()
     time.sleep(FIRST_ROUND)
@@ -585,7 +571,6 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     kept = json.loads(file.read_text())["devices"]
     check("nothing scheduled happens by it", next(d for d in now["devices"] if d["name"] == "Tablet")["mode"] == "study"
           and next(d for d in kept if d["name"] == "Tablet")["since"] == tablet["since"], kept)
-    check("and it is said", "clock of the app's machine is behind" in str(now["problems"]), now["problems"])
     app.stop()
     data = json.loads(right)
     data["schedule"] = [{"at": 60, "mode": "night"}, {"at": 300, "mode": None}]
@@ -613,7 +598,6 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     check("each address gets twenty connections", turned_away == 20, turned_away)
     check("the parent's page works meanwhile", app.call("/api/state")[0] == 200)
     check("and other devices reach it", app.call("/api/device", source=PHONE[1])[0] == 200)
-    check("and the router's list arrives", app.hosts(*everyone) == 200, app.hosts(*everyone))
     started = time.monotonic()
     held = flood[0]
     held.settimeout(5)
@@ -644,14 +628,14 @@ def version(number: int, says: str) -> dict:
 
 
 def updates(app: App) -> dict:
-    """The app's side of updating. lab/install_test.py tests the updater itself."""
+    """The app's side of updating. lab/update_test.py tests the updater itself."""
     print("Updates")
     check("an app without the updater says so", app.call("/api/updates")[1] == {"updates": None}
           and app.call("/api/updates", {"do": "check"})[0] == 400)
-    status = {"auto": True, "installed": version(57, "fix(app): keep the chosen time when a period moves"),
+    status = {"installed": version(57, "fix(app): keep the chosen time when a period moves"),
               "newer": [version(59, "feat(profiles): open the school's new site"), version(58, "docs: explain site lists")],
               "earlier": [version(n, f"feat: earlier change {n}") for n in (56, 55, 54)], "checked": int(time.time()) - 600,
-              "doing": None, "failed": None, "web": "https://github.com/example/parental-controls", "problem": None,
+              "doing": None, "web": "https://github.com/example/parental-controls", "problem": None,
               "result": {"ok": False, "text": "Version 58 did not start. The app is back on version 57.", "at": 1,
                          "log": "profiles.json: profile \"study\": there is no site list \"khanacadmy\" in sites/"}}
     (app.state / "status.json").write_text(json.dumps(status))
@@ -659,9 +643,15 @@ def updates(app: App) -> dict:
     check("the main page's data has the version", app.call("/api/state")[1]["installed"]["newer"] == 2)
     check("an unknown request is refused", app.call("/api/updates", {"do": "rm"})[0] == 400)
     check("a request is written for the updater", app.call("/api/updates", {"do": "to", "hash": "x", "more": 1})[1]["updates"]["busy"]
-          and json.loads((app.state / "request").read_text()) == {"do": "to", "hash": "x"})
+          and json.loads((app.run / "request").read_text()) == {"do": "to", "hash": "x"})
+    check("and the updater is woken", (app.state / "ubus.log").read_text() == 'call service event {"type": "modes.update", "data": {}}\n')
     check("one at a time", app.call("/api/updates", {"do": "check"})[0] == 409)
-    (app.state / "request").unlink()
+    (app.run / "request").unlink()
+    (app.state / "ubus-refuses").touch()
+    said = app.call("/api/updates", {"do": "check"})
+    check("one that cannot be woken is said, and can be asked again", said[0] == 502 and "Permission denied" in said[1]["error"]
+          and not (app.run / "request").exists(), said)
+    (app.state / "ubus-refuses").unlink()
     (app.state / "status.json").write_text("")
     check("a damaged status file does no harm", app.call("/api/state")[1]["installed"] is None)
     (app.state / "status.json").write_text(json.dumps(status))
@@ -669,13 +659,18 @@ def updates(app: App) -> dict:
 
 
 def update_shots(app: App, status: dict, page: object, shot: object) -> None:
-    file, request = app.state / "status.json", app.state / "request"
+    file, request = app.state / "status.json", app.run / "request"
     page.goto(f"http://127.0.0.1:{app.port}/")
     page.wait_for_selector("#about:has-text('Version 57. Update available')")
     page.locator("#about").scroll_into_view_if_needed()
     shot("phone-footer")
+    file.write_text(json.dumps(status | {"newer": []}))
+    page.route("**/api/updates", lambda route: (file.write_text(json.dumps(status)), route.continue_())
+               if route.request.method == "POST" else route.continue_())
     page.click("#about")
-    page.wait_for_selector(".now")
+    page.wait_for_selector(".main[data-to]:enabled")
+    check("opening it looks for newer versions", page.locator("#sheet h3").first.inner_text() == "2 newer versions")
+    page.unroute("**/api/updates")
     shot("phone-about")
     page.locator(".rows [data-back]").last.scroll_into_view_if_needed()
     page.locator("[data-back]").first.click()
@@ -732,7 +727,6 @@ def other_profiles(server: agh.TestAGH, app: App) -> None:
     check("an allow rule does not open what a profile blocks", got == [o, b, b, b], got)
     server.api("filtering/set_rules", {"rules": rules})
     app.call("/api/modes", {"changes": [{"mac": mac, "mode": "night"}]})
-    check("the setup page's name works where nothing opens", answer(server, "setup.home.arpa", ip) == o)
     tags = {c["name"]: c["tags"] for c in server.api("clients")["clients"]}
     changed = json.loads(json.dumps(OTHER_PROFILES))
     changed["profiles"].insert(1, changed["profiles"].pop())  # another order

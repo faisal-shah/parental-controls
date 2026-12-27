@@ -1,1 +1,0 @@
-* * * * * ubus call luci-rpc getHostHints | uclient-fetch -q -O /dev/null --post-file=/dev/stdin http://APP_IP/router/devices

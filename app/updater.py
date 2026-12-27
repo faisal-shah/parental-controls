@@ -1,50 +1,56 @@
 #!/usr/bin/env python3
-"""Update the app from its git repository, or go back to an earlier version.
+"""Install, update and go back: the app's versions on the router.
 
 Runs as root, apart from the app. The app has no rights to change itself: it
-leaves a request, and modes-update.service starts this program for it. The same
-service runs every night, to look for new versions and, if that is switched on,
-install the newest. What is found and done is in the status file, for the app.
+leaves a request, and modes-update.init starts this program for it. It never looks
+for a version, or installs one, unless a person asked for that on the app's page.
+What is found and done is in the status file, for the app.
 
-    updater.py run       carry out the app's request, or else the nightly check
-    updater.py record    note the version that install.sh has just started
-    updater.py by_hand   for install.sh in the clone: install what is in it
+    updater.py run      carry out the app's request, or undo an update that was cut short
+    updater.py newest   for install.sh: install the newest version, or start it again
+    updater.py ready    does this program work here? Asked of a new version
 
-A version is a commit on the branch that the clone follows. Its number is its
-place in the branch's history.
+A version is a commit on the followed branch of the repository on GitHub. Its
+number is its place in the branch's history. Each is unpacked into a folder of its
+own, and `current` is a link to the one that runs. The ones that ran before stay
+as they were, so going back needs no internet.
 
-Every version is unpacked into a folder of its own and started from there. The
-one that ran before stays as it was, so undoing an update needs no git. A note
-on disk says that an update is under way. If this program is stopped halfway, by
-a power cut for example, systemd starts it again for the note and it undoes the
-update.
+A note on disk says that an update is under way. If this program is stopped
+halfway, by a power cut for example, it is started again for the note and undoes
+the update.
 """
 
 from __future__ import annotations
 
-import contextlib
 import fcntl
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
+import urllib.error
+import urllib.request
+from datetime import datetime
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent.parent  # a version's own folder, or the clone for `by_hand`
-HOME = Path("/var/lib/modes-update")
+HOME = Path("/opt/modes")
 STATUS = HOME / "status.json"
-UNFINISHED = HOME / "unfinished"  # modes-update.path watches it
+UNFINISHED = HOME / "unfinished"
 VERSIONS = HOME / "versions"
-STATE = Path("/var/lib/modes/modes.json")
+CURRENT = HOME / "current"
+STATE = HOME / "state/modes.json"
 STATE_BEFORE = HOME / "modes.json"
-REQUEST = Path("/run/modes/request")
-ORIGIN = ".origin"  # in a version's folder: the clone and the commit it came from
-THIS = "app/updater.py"
-LOCK = Path("/run/lock/modes-update")
-EARLIER = 10
+REQUEST = Path("/var/run/modes/request")
+LOCK = Path("/var/lock/modes-update")
+REPOSITORY, BRANCH = "faisal-shah/parental-controls", "main"
+ABOUT = "version.json"  # in a version's folder: its hash, number, time and subject
+PARTS = ("app", "sites", "profiles.json")  # what the app needs of the repository
+SERVICES = ("modes", "modes-update")
+KEEP = 5  # versions, with the one that runs
+PAGE = 100  # commits that GitHub lists at once
 
 
 class UpdateError(Exception):
@@ -53,7 +59,6 @@ class UpdateError(Exception):
 
 def write(path: Path, text: str, mode: int = 0o644, owner: os.stat_result | None = None) -> None:
     """The old text or the new, also after a power cut."""
-    HOME.mkdir(mode=0o755, exist_ok=True)
     temporary = HOME / "writing"  # never in the app's own folder, where the app could put a link
     with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w") as f:
         f.write(text)
@@ -62,9 +67,6 @@ def write(path: Path, text: str, mode: int = 0o644, owner: os.stat_result | None
             os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
         os.fsync(f.fileno())
     temporary.replace(path)
-    folder = os.open(path.parent, os.O_RDONLY)
-    os.fsync(folder)
-    os.close(folder)
 
 
 def read_state() -> str | None:
@@ -76,284 +78,281 @@ def read_state() -> str | None:
         return None
 
 
-def call(*command: str, given: str | None = None) -> str:
-    try:
-        done = subprocess.run(command, input=given, capture_output=True, text=True, timeout=300, check=False,
-                              env=os.environ | {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C.UTF-8"})
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise UpdateError(f"{command[0]}: {exc}") from exc
-    if done.returncode:
-        raise UpdateError(f"{command[0]}: {done.stderr.strip()[-300:]}")
-    return done.stdout.strip()
+class Router:
+    """What this program does to the router outside of HOME."""
 
-
-class Clone:
-    """The git clone the app was installed from. Only ever fetched into."""
-
-    def __init__(self, path: str):
-        self.path = path
-
-    def git(self, *args: str, given: str | None = None) -> str:
-        return call("git", "-c", f"safe.directory={self.path}", "-C", self.path, *args, given=given)
-
-    def commits(self, *selection: str) -> list[dict]:
-        """Newest first. A merged branch counts as one version."""
-        lines = self.git("log", "--first-parent", "--format=%H%x09%ct%x09%s", *selection).splitlines()
-        found = [line.split("\t", 2) for line in lines]
-        first = int(self.git("rev-list", "--count", "--first-parent", found[0][0])) if found else 0
-        return [{"hash": h, "at": int(at), "says": says, "number": first - i} for i, (h, at, says) in enumerate(found)]
-
-    def fetch(self) -> None:
-        for lock in Path(self.path, ".git").rglob("*.lock"):
-            if lock.stat().st_mtime < time.time() - 600:  # left by a power cut
-                lock.unlink()
-        self.git("fetch", "--quiet", "--prune")
-
-    def newest(self) -> str:
+    def run(self, *command: str, given: dict | None = None) -> str:
         try:
-            return self.git("rev-parse", "--verify", "@{upstream}^{commit}")
+            done = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False, env=os.environ | (given or {}))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise UpdateError(f"{command[0]}: {exc}") from exc
+        if done.returncode:
+            raise UpdateError((done.stderr or done.stdout).strip()[-600:] or f"{' '.join(command)}: failed")
+        return done.stdout.strip()
+
+    def setting(self, name: str, default: str) -> str:
+        try:
+            return self.run("uci", "-q", "get", f"modes.main.{name}")
+        except UpdateError:  # not set
+            return default
+
+    def fetch(self, url: str, to: Path) -> None:
+        try:
+            self.run("uclient-fetch", "-q", "-T", "30", "-O", str(to), url)
         except UpdateError as exc:
-            raise UpdateError("The branch this server follows is gone, so there are no updates. "
-                              f"The app keeps working. ({exc})") from exc
+            raise UpdateError(f"GitHub did not give {url}. Is the internet working? {exc}") from exc
 
-    def own_changes(self, back: bool) -> None:
-        """What was changed on this server would be missing from another version."""
-        if changed := self.git("diff", "--name-only", "HEAD").split():
-            raise UpdateError(f"These files were changed on the server: {', '.join(changed)}. Undo that, or keep the "
-                              "change in a fork.")
-        if not back and self.git("rev-list", "--count", f"{self.newest()}..HEAD") != "0":
-            raise UpdateError("This server has commits that the branch does not have, so update it by hand with git.")
+    def accepts(self, folder: Path) -> None:
+        """Look at the settings and profiles as the new version would. Raises with its reason."""
+        self.run("/bin/sh", "/etc/rc.common", str(folder / "app/modes.init"), "check", given={"MODES_VERSION": str(folder)})
 
-    def can_update(self, hashes: list[str]) -> set[str]:
-        """Those that have this program: from an older one there would be no way on."""
-        found = self.git("cat-file", "--batch-check", given="".join(f"{h}:{THIS}\n" for h in hashes)).splitlines()
-        return {h for h, line in zip(hashes, found, strict=True) if not line.endswith("missing")}
+    def place(self, folder: Path) -> None:
+        """Put the version's services where OpenWrt starts them."""
+        for name in SERVICES:
+            service, text = Path("/etc/init.d", name), (folder / f"app/{name}.init").read_text()
+            if not service.exists() or service.read_text() != text:
+                write(service, text, 0o755)
+            self.run(str(service), "enable")
 
-    def unpack(self, tree: str, commit: str) -> Path:
-        """`tree` is the commit itself, or one with the changes made on this server."""
-        folder = VERSIONS / tree
-        if not folder.exists():
-            partial, archive = VERSIONS / "partial", VERSIONS / "partial.tar"
-            shutil.rmtree(partial, ignore_errors=True)
-            partial.mkdir(mode=0o755, parents=True)
-            self.git("archive", "--format=tar", f"--output={archive}", tree)
-            call("tar", "-xf", str(archive), "-C", str(partial))
-            archive.unlink()
-            (partial / ORIGIN).write_text(json.dumps({"clone": self.path, "commit": commit}))
-            os.sync()
-            partial.rename(folder)
-        return folder
+    def restart(self) -> None:
+        self.run("/etc/init.d/modes", "restart")
+
+    def stop(self) -> None:
+        self.run("/etc/init.d/modes", "stop")
+
+    def process(self) -> int | None:
+        """The app's process, or None while it does not run."""
+        found = json.loads(self.run("ubus", "call", "service", "list", '{"name": "modes"}')).get("modes", {})
+        return next((i.get("pid") for i in found.get("instances", {}).values() if i["running"]), None)
+
+    def answers(self) -> bool:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{self.setting('port', '8080')}/api/device", timeout=2).close()
+        except OSError:
+            return False
+        return True
+
+    def log(self) -> str:
+        return "\n".join(line.partition("]: ")[2] for line in self.run("logread", "-e", r"modes\[").splitlines()[-12:])
+
+    def wait(self, seconds: float) -> None:
+        time.sleep(seconds)
 
 
 class Updater:
-    def __init__(self) -> None:
-        self.status = {"auto": False, "installed": None, "newer": [], "earlier": [], "checked": None, "doing": None,
-                       "result": None, "failed": None, "web": None, "problem": None, "clone": None, "folder": None,
-                       "by_hand": None}  # what was in the clone when it was last installed from there
-        self.said = ""  # by install.sh
-        self.touched = True  # did install.sh get as far as changing anything?
-        self.load()
-
-    @property
-    def clone(self) -> Clone:
-        if not self.status["clone"] or not Path(self.status["clone"], ".git").exists():
-            raise UpdateError(f"The clone this app was installed from, {self.status['clone']}, is gone. "
-                              "Clone it again and run its app/install.sh.")
-        return Clone(self.status["clone"])
-
-    def load(self) -> None:
+    def __init__(self, router: Router) -> None:
+        self.router = router
+        self.api = f"https://api.github.com/repos/{router.setting('repository', REPOSITORY)}"
+        self.branch = router.setting("branch", BRANCH)
+        self.status = {"installed": None, "newer": [], "earlier": [], "checked": None, "doing": None,
+                       "result": None, "problem": None,
+                       "web": f"https://github.com/{router.setting('repository', REPOSITORY)}"}
         try:
-            self.status |= json.loads(STATUS.read_text())
+            self.status |= {k: v for k, v in json.loads(STATUS.read_text()).items() if k != "web"}
         except FileNotFoundError:
             pass
-        except (ValueError, TypeError) as exc:
+        except (ValueError, AttributeError) as exc:
             print(f"starting with a new status file: {exc}", file=sys.stderr)
 
     def save(self) -> None:
         write(STATUS, json.dumps(self.status, indent=1))
 
-    def look(self) -> None:
-        """Compare the running version with the branch as last fetched."""
-        self.status.update(newer=[], earlier=[], problem=None)
-        try:
-            clone, now = self.clone, self.status["installed"]["hash"]
-            web = re.fullmatch(r"(?:https://|git@)(github\.com)[/:]([\w.-]+/[\w.-]+?)(?:\.git)?",
-                               clone.git("remote", "get-url", "origin"))
-            self.status["web"] = web and f"https://{web[1]}/{web[2]}"
-            earlier = clone.commits("--max-count", str(EARLIER + 1), now)[1:]
-            able = clone.can_update([c["hash"] for c in earlier]) if earlier else set()
-            self.status["earlier"] = [c for c in earlier if c["hash"] in able]
-            self.status["newer"] = clone.commits(f"{now}..{clone.newest()}")
-        except UpdateError as exc:
-            self.status["problem"] = str(exc)
+    # What there is
 
-    def record(self) -> None:
-        origin = json.loads((HERE / ORIGIN).read_text())
-        self.status["clone"] = origin["clone"]
-        self.status["installed"] = self.clone.commits("--max-count", "1", origin["commit"])[0]
-        self.status["folder"] = str(HERE)
-        self.look()
-        self.save()
+    def commits(self) -> list[dict]:
+        """The branch's versions, newest first."""
+        found: list[dict] = []
+        with tempfile.TemporaryDirectory() as folder:
+            page = Path(folder, "page")
+            while len(found) % PAGE == 0:
+                self.router.fetch(f"{self.api}/commits?sha={self.branch}&per_page={PAGE}&page={len(found) // PAGE + 1}", page)
+                try:
+                    more = [{"hash": c["sha"], "at": int(datetime.fromisoformat(c["commit"]["committer"]["date"]).timestamp()),
+                             "says": c["commit"]["message"].partition("\n")[0]} for c in json.loads(page.read_text())]
+                except (ValueError, KeyError, TypeError) as exc:
+                    raise UpdateError(f"GitHub's list of versions is not as expected: {exc!r}") from exc
+                if not more:
+                    break
+                found += more
+        return [c | {"number": len(found) - i} for i, c in enumerate(found)]
 
-    def by_hand(self) -> None:
-        """Install what is in the clone, with any changes made there, and undo it like
-        any other update if it does not run. The clone does not follow what is done on
-        the page. So if nothing is new in it since the last time, or it is behind, the
-        version that runs is installed again, with the settings as they are now."""
-        clone, installed, folder = Clone(str(HERE)), self.status["installed"], self.status["folder"]
-        if new := clone.git("ls-files", "--others", "--exclude-standard", "--", "app", "sites"):
-            raise UpdateError(f"Git does not know these new files, so they would be missing: {', '.join(new.splitlines())}. "
-                              f"Run this first: git -C {HERE} add app sites")
-        if UNFINISHED.exists():
-            self.undo_unfinished()
-        head = clone.git("rev-parse", "HEAD")
-        tree = clone.git("-c", "user.name=modes", "-c", "user.email=modes@localhost", "stash", "create") or head
-        content = clone.git("rev-parse", f"{tree}^{{tree}}")
-        behind = False
-        if installed and tree == head != installed["hash"]:
-            with contextlib.suppress(UpdateError):  # not in this clone
-                clone.git("merge-base", "--is-ancestor", head, installed["hash"])
-                behind = True
-        if installed and folder and Path(folder).exists() and (behind or content == self.status["by_hand"]):
-            target = installed
-            print(f"Nothing is new in {HERE} since the last time, so version {installed['number']}, which runs now, stays.")
-        else:
-            target, folder = clone.commits("--max-count", "1", head)[0], str(clone.unpack(tree, head))
-        print(f"Installing version {target['number']}. This takes about a minute.", flush=True)
-        if Path(self.status["folder"] or "none").exists():
-            self.start(target, folder)
-        else:
-            self.result(self.install(folder)[0], f"Version {target['number']}: first installation.")
-        ok = self.status["result"]["ok"]
-        print("\n".join(filter(None, [self.said] if ok else [self.status["result"]["log"] or self.said, self.status["result"]["text"]])))
-        self.status["doing"] = None
-        if ok:
-            self.status["by_hand"] = content
-        self.look()
-        self.save()
-        if not ok:
-            raise UpdateError("That did not work. If you changed /etc/modes.env, correct it and run this again.")
-
-    def check(self) -> None:
-        self.clone.fetch()
+    def check(self) -> list[dict]:
+        commits = self.commits()
         self.status["checked"] = int(time.time())
-        self.look()
+        self.status["problem"] = None
+        if now := self.status["installed"]:
+            place = next((i for i, c in enumerate(commits) if c["hash"] == now["hash"]), None)
+            self.status["newer"] = commits[:place or 0]
+            if place is None:
+                self.status["problem"] = ("The version that runs is no longer on the branch that this app follows, so it finds no updates. "
+                                          "The app keeps working. app/install.sh installs the newest.")
+        return commits
 
-    def install(self, folder: str) -> tuple[bool, str]:
-        try:
-            done = subprocess.run([f"{folder}/app/install.sh"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  text=True, check=False)
-        except OSError as exc:
-            return False, str(exc)
-        self.said = done.stdout.strip()[-800:]
-        self.touched = done.returncode != 3
-        self.load()  # install.sh has recorded the version
-        return done.returncode == 0 and self.status["folder"] == folder, self.said
+    def look(self) -> None:
+        """Note what is on disk: the version that runs, and those to go back to."""
+        now = CURRENT.resolve() if CURRENT.exists() else None
+        here = {folder: json.loads((folder / ABOUT).read_text()) for folder in VERSIONS.iterdir() if (folder / ABOUT).exists()}
+        self.status["installed"] = here.pop(now, None)
+        self.status["earlier"] = sorted(here.values(), key=lambda c: c["number"], reverse=True)
+        if number := (self.status["installed"] or {}).get("number"):
+            self.status["newer"] = [c for c in self.status["newer"] if c["number"] > number]
 
-    def go(self, target: dict) -> None:
-        back = target in self.status["earlier"]
-        self.clone.own_changes(back)
-        self.start(target, str(self.clone.unpack(target["hash"], target["hash"])), back)
+    def unpack(self, commit: dict) -> Path:
+        folder = VERSIONS / commit["hash"]
+        if not folder.exists():
+            partial = VERSIONS / "partial"
+            shutil.rmtree(partial, ignore_errors=True)
+            partial.mkdir(parents=True)
+            with tempfile.TemporaryDirectory() as place:
+                archive = Path(place, "version.tar.gz")
+                self.router.fetch(f"{self.api}/tarball/{commit['hash']}", archive)
+                try:
+                    with tarfile.open(archive) as tar:
+                        for member in tar:
+                            member.name = member.name.partition("/")[2]  # without GitHub's own folder
+                            if member.name.partition("/")[0] in PARTS:
+                                tar.extract(member, partial, filter="data")
+                except (tarfile.TarError, EOFError) as exc:
+                    raise UpdateError(f"What GitHub sent is damaged: {exc}") from exc
+            (partial / ABOUT).write_text(json.dumps(commit))
+            os.sync()
+            partial.rename(folder)
+        return folder
 
-    def start(self, target: dict, folder: str, back: bool = False) -> None:
+    # Changing the version
+
+    def start(self, target: dict) -> None:
+        now = self.status["installed"]
+        back = bool(now) and target["number"] < now["number"]
         self.status["doing"] = {"number": target["number"], "since": int(time.time())}
         self.save()
+        folder = self.unpack(target)
+        try:
+            self.router.accepts(folder)
+        except UpdateError as exc:
+            self.result(False, f"Version {target['number']} was not installed. {'The app goes on as before.' if now else ''}", str(exc))
+            return
         STATE_BEFORE.unlink(missing_ok=True)
         if (state := read_state()) is not None:
             write(STATE_BEFORE, state, 0o600)
-        note = {"folder": self.status["folder"], "before": self.status["installed"], "target": target}
+        note = {"before": now, "target": target}
         write(UNFINISHED, json.dumps(note))
-        ok, log = self.install(folder)
-        if not ok and not self.touched:
-            UNFINISHED.unlink()
-            self.status["failed"] = target["hash"]
-            self.result(False, f"Version {target['number']} was not installed. The app goes on as before.", log)
-            self.tidy()
-            return
-        if not ok:
+        if log := self.switch(folder):
             self.undo(note, f"Version {target['number']} did not start.", log)
             return
-        UNFINISHED.unlink(missing_ok=True)
-        self.status["failed"] = None
-        again = target["hash"] == note["before"]["hash"]
-        text = f"{'Went back' if back else 'Installed again:' if again else 'Updated'} {'' if again else 'to '}version {target['number']}."
-        if back and self.status["auto"]:
-            self.status["auto"] = False
-            text += " Automatic updates are now off, so that it stays there."
-        self.result(True, text)
+        UNFINISHED.unlink()
+        again = now and target["hash"] == now["hash"]
+        self.result(True, f"{'Started again:' if again else 'Went back to' if back else 'Updated to' if now else 'Installed'} version {target['number']}.")
+        os.utime(folder)
         self.tidy()
+
+    def switch(self, folder: Path) -> str:
+        """Run this version. Returns nothing, or the log of one that does not run."""
+        try:
+            self.router.place(folder)
+            link = HOME / "next"
+            link.unlink(missing_ok=True)
+            link.symlink_to(folder)
+            link.replace(CURRENT)
+            self.router.restart()
+            for _ in range(20):
+                self.router.wait(1)
+                if self.router.answers():
+                    break
+            else:
+                return f"It does not answer.\n{self.router.log()}"
+            # Longer than the app takes to repeat its regular work with AdGuard.
+            process = self.router.process()
+            for _ in range(40):
+                self.router.wait(1)
+                if not process or self.router.process() != process:
+                    return f"It does not keep running.\n{self.router.log()}"
+            self.router.run("python3", "-B", str(folder / "app/updater.py"), "ready")
+        except (UpdateError, OSError) as exc:
+            return str(exc)
+        return ""
 
     def undo(self, note: dict, why: str, log: str = "") -> None:
         """Start the version from before the update, with the devices and schedules
         as they were: the new one may have changed them in its own way."""
-        call("systemctl", "stop", "modes")
-        try:
-            if STATE_BEFORE.exists() and STATE.exists():
-                write(STATE, STATE_BEFORE.read_text(), 0o600, STATE.lstat())
-        except OSError as exc:  # a full disk; what matters most is that the app runs
-            print(f"the devices are as the new version left them: {exc}", file=sys.stderr)
-        again, said = self.install(note["folder"])
-        UNFINISHED.unlink(missing_ok=True)
-        self.status["failed"] = note["target"]["hash"]
-        number = note["before"]["number"]
-        self.result(False, f"{why} " + (f"The app is back on version {number}." if again
-                                        else f"Version {number} did not start again either."), log or said)
-        if again:
-            self.tidy()
+        before = note["before"]
+        self.router.stop()
+        if before:
+            try:
+                if STATE_BEFORE.exists() and STATE.exists():
+                    write(STATE, STATE_BEFORE.read_text(), 0o600, STATE.lstat())
+            except OSError as exc:  # full storage; what matters most is that the app runs
+                print(f"the devices are as the new version left them: {exc}", file=sys.stderr)
+            said = self.switch(VERSIONS / before["hash"])
+            why += f" Version {before['number']} did not start again either." if said else f" The app is back on version {before['number']}."
+            log = log or said
+        else:
+            CURRENT.unlink(missing_ok=True)
+        UNFINISHED.unlink()
+        self.result(False, why, log)
 
     def undo_unfinished(self) -> None:
         note = json.loads(UNFINISHED.read_text())
         self.undo(note, f"The update to version {note['target']['number']} was interrupted.")
 
     def tidy(self) -> None:
-        for folder in VERSIONS.iterdir():
-            if str(folder) != self.status["folder"]:
-                shutil.rmtree(folder, ignore_errors=True)
+        folders = sorted((f for f in VERSIONS.iterdir() if f != CURRENT.resolve()), key=lambda f: f.stat().st_mtime, reverse=True)
+        for folder in folders[KEEP - 1:]:
+            shutil.rmtree(folder)
 
     def result(self, ok: bool, text: str, log: str = "") -> None:
-        self.status["result"] = {"ok": ok, "text": text, "log": log, "at": int(time.time())}
+        self.status["result"] = {"ok": ok, "text": text.strip(), "log": log, "at": int(time.time())}
 
-    def carry_out(self, request: dict | None) -> None:
+    # What it is started for
+
+    def carry_out(self, request: dict) -> None:
         match request:
-            case None:
-                self.check()
-                newer = self.status["newer"]
-                if self.status["auto"] and newer and newer[0]["hash"] != self.status["failed"]:
-                    self.go(newer[0])
-                elif self.status["result"] and self.status["result"].get("check"):
-                    self.status["result"] = None  # the trouble of an earlier night is over
             case {"do": "check"}:
                 self.check()
-                self.status["result"] = None
-            case {"do": "auto", "on": bool(on)}:
-                self.status["auto"] = on
+                if (last := self.status["result"]) and (last["ok"] or last.get("check")):  # what went wrong with an update stays
+                    self.status["result"] = None
             case {"do": "to", "hash": str(wanted)}:
                 target = next((c for c in self.status["newer"] + self.status["earlier"] if c["hash"] == wanted), None)
                 if not target:
                     raise UpdateError("That version is not in the list any more.")
-                self.go(target)
+                self.start(target)
             case _:
                 raise UpdateError("The app asked for something unknown.")
 
+    def finish(self) -> None:
+        self.status["doing"] = None
+        self.look()
+        self.save()
+
     def run(self) -> None:
-        if not self.status["installed"]:  # the status file was lost or damaged
-            self.record()
         if UNFINISHED.exists():
-            try:
-                self.undo_unfinished()
-            except Exception:
-                time.sleep(60)  # systemd starts this again at once, for the note
-                raise
-        else:
-            request = take_request()
+            self.undo_unfinished()
+        self.finish()
+        while (request := take_request()) is not None:  # one may come during another
             try:
                 self.carry_out(request)
             except (UpdateError, OSError) as exc:
                 self.result(False, str(exc))
-                self.status["result"]["check"] = request is None
-        self.status["doing"] = None
+                self.status["result"]["check"] = request.get("do") == "check"
+            self.finish()
+
+    def newest(self) -> None:
+        if UNFINISHED.exists():
+            self.undo_unfinished()
         self.look()
-        self.save()
+        target = self.check()[0]
+        print(f"Installing version {target['number']}. This takes about a minute.", flush=True)
+        try:
+            self.start(target)
+        finally:
+            self.finish()
+        result = self.status["result"]
+        print("\n".join(filter(None, (result["log"], result["text"]))))
+        if not result["ok"]:
+            raise UpdateError("That did not work. If the settings in /etc/config/modes are wrong, correct them and run this again.")
+
+    def ready(self) -> None:
+        self.look()
 
 
 def take_request() -> dict | None:
@@ -387,20 +386,15 @@ def clear_request() -> None:
 
 
 def main() -> int:
-    if sys.argv[1:] not in (["run"], ["record"], ["by_hand"]):
+    if sys.argv[1:] not in (["run"], ["newest"], ["ready"]):
         print(__doc__, file=sys.stderr)
         return 2
-    if sys.argv[1] != "record":  # that one is started by the others, by way of install.sh
-        lock = open(LOCK, "w")  # noqa: SIM115  held until the end
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("Waiting for an update that is under way.", flush=True)
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if sys.argv[1] == "run" and not UNFINISHED.exists() and not REQUEST.exists():
-                return 0  # started for an installation by hand, which has ended well
+    lock = open(LOCK, "w")  # noqa: SIM115  held until the end
+    if sys.argv[1] != "ready":  # that one is asked for during an update
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    VERSIONS.mkdir(parents=True, exist_ok=True)
     try:
-        getattr(Updater(), sys.argv[1])()
+        getattr(Updater(Router()), sys.argv[1])()
     except UpdateError as exc:
         print(exc, file=sys.stderr)
         return 1

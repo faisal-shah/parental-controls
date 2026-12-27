@@ -43,16 +43,32 @@ flowchart LR
 | `./youtube_probe.py --page URL --allow DOMAINS` | Tests whether an embedded YouTube video plays |
 | `./app_test.py --shots DIR` | Runs the app against the test AdGuard: pairing, switching, timers, schedules, failures, profiles it has never seen, and its pages in a browser. `HNW_AGH=VERSION:SHA256` with a fresh `HNW_STATE` tests another AdGuard |
 | `./fault_test.py [SEED]` | Breaks every action at each of its calls to AdGuard and each save, with and without a restart, and runs schedules through random days |
-| `./install_test.py IMAGE` | Installs the app on a virtual [Debian 12](https://cloud.debian.org/images/cloud/bookworm/latest/), then updates it, goes back, and gives it releases that do not start, cuts the power halfway through one, and takes it out; needs KVM and `genisoimage` |
-| `./proxmox_test.py IMAGE` | Installs Proxmox VE 8, with its own kernel, on the same image and runs `proxmox/create.sh` there, with AdGuard Home in another container; needs 2 GB of memory |
-| `./devices.py IMAGE [SEED]` | Runs the router settings, AdGuard and the app together on a network of virtual machines (`vmnet.py`), then `apply.sh` in random orders, stopped after each of its lines, and on a router with full storage or damaged settings; needs KVM and an [OpenWrt image](https://downloads.openwrt.org/releases/24.10.0/targets/x86/64/) |
+| `./update_test.py` | Runs the updater against a made-up router and GitHub: updates, going back, versions that do not start, and a power cut at every step |
 
 Exit status is 0 when everything passed.
 
-The router usually loads new firewall rules within 3 seconds. Twice in one day a
-run of `devices.py` found them not loaded after about 9, and 79 tries made to see
-why did not repeat it. `confirm` refuses in that case, and the old settings come
-back. When it happens again, the error shows the router's log.
+## On a router
+
+What only a real router can show: the services, the installation, and that each device
+reaches AdGuard with its own address. Push a branch, and on the router:
+
+```sh
+uci set modes.main.branch=NAME; uci commit modes
+sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/NAME/app/install.sh)"
+```
+
+Then look at each of these, and set the branch back at the end:
+
+| | |
+|---|---|
+| `service modes check` | names the profiles |
+| `logread -e modes` | no errors |
+| The app, *Version* | lists what is newer; installs it; goes back |
+| A version whose `server.py` ends at once | is not kept: the one before runs again |
+| `reboot` | the app, AdGuard and the names come back by themselves |
+| AdGuard's query log | shows each device's own address |
+| A device on another profile | opens and blocks what the profile says, also with 8.8.8.8 as its DNS server |
+| `service modes remove`, then the installation | AdGuard is as before the app; then the devices are back |
 
 ## Sites that need a login
 

@@ -1,100 +1,64 @@
-#!/usr/bin/env bash
-# Install the app as a service on this machine. Run it again after changing the
-# settings, or after git pull to update by hand.
+#!/bin/sh
+# shellcheck shell=dash disable=SC1091,SC2154,SC3045  # OpenWrt's own shell and functions
+# Install the app on the OpenWrt router that has AdGuard Home, or update it to the
+# newest version. As root, on the router:
 #
-#   app/install.sh     as root, on Debian 12 or later
+#   sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/main/app/install.sh)"
 #
-# The settings of this machine are in /etc/modes.env. The first run creates it.
-# updater.py runs this too, from the folder of the version it installs.
-set -euo pipefail
-
-repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-settings=/etc/modes.env
-# Longer than the app takes to repeat its regular work with AdGuard.
-watch=${MODES_WATCH:-40}
+# The first time it asks for AdGuard's login and a password for the app, and keeps
+# them in /etc/config/modes. It can be run again at any time.
+set -eu
 
 fail() {
-    echo "$*" >&2
-    exit 1
+	echo "$*" >&2
+	exit 1
 }
-unit() { # unit NAME: in one step, so that a power cut leaves no half file
-    sed "s|@REPO@|$repo|" "$repo/app/$1" >"/etc/systemd/system/$1.new"
-    sync "/etc/systemd/system/$1.new"
-    mv "/etc/systemd/system/$1.new" "/etc/systemd/system/$1"
-}
-run() {
-    systemctl show --value --property=InvocationID modes
-}
-log() {
-    journalctl --quiet --output=cat "_SYSTEMD_INVOCATION_ID=$1"
-}
-runs() { # runs ID: still the same run, not one that systemd started again
-    [[ $(run) == "$1" ]] && systemctl --quiet is-active modes
+ask() { # ask NAME QUESTION: into $NAME, not shown
+	printf '%s: ' "$2"
+	IFS= read -rs "$1"
+	echo
 }
 
-[[ $EUID -eq 0 ]] || fail "Run this as root."
-python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' || fail "Python 3.11 or later is needed."
-command -v git >/dev/null || fail "git is needed: apt install git"
+[ "$(id -u)" = 0 ] || fail "Run this as root."
+command -v apk >/dev/null || fail "This needs OpenWrt 25.12 or later."
+source=https://raw.githubusercontent.com/$(uci -q get modes.main.repository || echo faisal-shah/parental-controls)/$(uci -q get modes.main.branch || echo main)
 
-if [[ ! -e $settings ]]; then
-    install -m 600 -- "$repo/app/modes.env.example" "$settings"
-    echo "Fill in $settings, then run this again."
-    exit 0
+echo "Installing Python."
+apk add --quiet python3-light python3-email python3-urllib
+
+if ! uci -q get modes.main >/dev/null; then
+	printf "AdGuard's user name: "
+	IFS= read -r user
+	ask adguard "AdGuard's password"
+	ask password "A password for the app, at least 8 characters"
+	(umask 077 && : >/etc/config/modes)
+	uci set modes.main=modes
+	uci set modes.main.adguard_user="$user"
+	uci set modes.main.adguard_password="$adguard"
+	uci set modes.main.password="$password"
+	uci commit modes
 fi
+chmod 600 /etc/config/modes
 
-# From the clone, install a copy: git changes the clone, and the version that runs
-# must stay as it is until the next one has proved itself. If that one does not run,
-# the updater brings the one before back.
-if [[ -e $repo/.git ]]; then
-    exec python3 -B "$repo/app/updater.py" by_hand
-fi
+# The app has no rights of its own. It may only tell the updater that it left a request.
+. /lib/functions.sh
+group_exists modes || group_add_next modes
+user_exists modes || user_add modes "" "$(sed -n 's/^modes:[^:]*:\([0-9]*\):.*/\1/p' /etc/group)"
+mkdir -p /opt/modes/state
+chown modes:modes /opt/modes/state
+chmod 700 /opt/modes/state
+echo '{"user": "modes", "access": {"service": {"methods": ["event"]}}}' >/usr/share/acl.d/modes.json
+killall -HUP ubusd
 
-exec 9>/run/lock/modes-install
-flock --timeout 300 9 || fail "Another installation is running."
-
-# Look at the settings and profiles as the app would, before touching the one that runs.
-systemd-run --quiet --pipe --wait --collect --property=DynamicUser=yes --property="EnvironmentFile=$settings" \
-    python3 -B "$repo/app/server.py" check-settings ||
-    {
-        echo "Correct that and run this again. Nothing was changed; if the app was running, it still does." >&2
-        exit 3 # tells updater.py that there is nothing to undo
-    }
-
-unit modes.service
-systemctl daemon-reload
-systemctl enable --quiet modes
-systemctl reset-failed modes 2>/dev/null || true
-systemctl restart modes
-
-listening=
-for _ in {1..10}; do
-    sleep 1
-    started=$(run)
-    if log "$started" | grep -q '^listening on'; then
-        listening=yes
-        break
-    fi
+# What a new OpenWrt version keeps
+for kept in /opt/modes/ /etc/init.d/modes /etc/init.d/modes-update /etc/rc.d/S95modes /etc/rc.d/S96modes-update /usr/share/acl.d/modes.json; do
+	grep -qxF "$kept" /etc/sysupgrade.conf || echo "$kept" >>/etc/sysupgrade.conf
 done
-if [[ $listening ]]; then
-    echo "The app has started. Watching it for $watch seconds."
-    for ((i = 0; i < watch; i++)); do
-        sleep 1
-        runs "$started" || break
-    done
-fi
-if [[ ! $listening ]] || ! runs "$started"; then
-    # By unit, to include what systemd says when it cannot start the app at all.
-    journalctl --quiet --output=cat --lines=12 --unit=modes.service >&2
-    fail "The app did not start or did not keep running. AdGuard keeps the last profiles meanwhile."
-fi
-log "$started"
 
-# Only now, so that until here the updater of the version before can undo this.
-python3 -B "$repo/app/updater.py" record || fail "The updater of this version does not work."
-for name in modes-update.{service,path,timer}; do
-    unit "$name"
-done
-systemctl daemon-reload
-systemctl enable --quiet modes-update.path modes-update.timer
-systemctl restart modes-update.path modes-update.timer
-echo "The app is running. Its clock, which schedules follow, says $(date '+%H:%M %Z')."
+updater=$(mktemp)
+trap 'rm -f "$updater"' EXIT
+wget -qO "$updater" "$source/app/updater.py" || fail "GitHub did not give the updater. Is the internet working?"
+python3 -B "$updater" newest
+. /lib/functions/network.sh
+network_get_ipaddr address "$(uci -q get modes.main.network || echo lan)"
+echo "Open http://$address:$(uci -q get modes.main.port || echo 8080) and log in. The app's clock, which schedules follow, says $(date '+%H:%M %Z')."

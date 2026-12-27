@@ -1,6 +1,6 @@
 # Why it works this way
 
-The findings behind the design, from 2026-12-25. `../README.md` shows the whole
+The findings behind the design, from 2026-12-26. `../README.md` shows the whole
 system, `profiles.md` how to write a profile, and `../app/README.md` how the app
 behaves.
 
@@ -23,40 +23,32 @@ Limits:
 - AdGuard loads changed rules in the background, within about a second. That
   happens when profiles are edited, not when a device is switched.
 
-## Telling devices apart
+## Everything on the router
 
-The children's devices are behind a router of their own, and AdGuard is on the
-outside of it. Addresses here are examples: AdGuard 192.168.10.2, app
-192.168.10.3, the router's outside address 192.168.10.4, children's network
-192.168.20.0/24. `lab/devices.py` tests all of this on virtual machines.
+AdGuard has to see which device asks. On the devices' own router it does: each
+lookup arrives with the device's address, whatever DNS server the device was told to
+use, because one firewall rule catches all of port 53. On a machine outside that
+router it would see only the router, and the addresses would have to be carried there.
 
-OpenWrt normally answers DNS itself and hides addresses on everything else, so
-AdGuard and the app see every device as the router. MAC addresses never pass a
-router. AdGuard matches MAC addresses only when it is the DHCP server, and
-ignores the MAC or address that dnsmasq can add to a forwarded query (`add-mac`,
-`add-subnet`).
+- **AdGuard matches MAC addresses only when it is the DHCP server itself**, so the app
+  gives it the current IP addresses. It reads them where the router keeps them:
+  `/tmp/dhcp.leases`, and `/proc/net/arp` for devices with a fixed address.
+- **dnsmasq stays**, on port 54, for DHCP and the names ending in `.lan`. AdGuard asks
+  it for those and for the names behind local addresses.
+- **DNS works over IPv4 only.** AdGuard listens on the router's IPv4 address alone. A
+  lookup over IPv6 is refused at once, and the device asks over IPv4. An IPv6 address
+  changes often and says less about whose it is.
+- **The router's own lookups go to Cloudflare**, not to AdGuard. It has no battery for
+  its clock and must reach its time servers, and it must be able to fetch updates,
+  also when AdGuard does not run. No profile applies to it.
+- **Flash memory** wears out with writing. The app writes its file only when something
+  changes; AdGuard writes its query log every thousand lookups.
+- Measured on a Linksys E8450 (2 cores, 512 MB, 83 MB of storage): AdGuard, its list
+  and Python take 24 MB of storage, compressed.
 
-What works, in this order:
-
-1. AdGuard's and the app's machines get a route: `192.168.20.0/24 via
-   192.168.10.4`. On its own it changes nothing. Without it, step 2 stops DNS.
-2. `router/apply.sh` makes the router send port 53 on to AdGuard and stop hiding
-   addresses on traffic to those two machines. Lookups sent elsewhere, such as
-   to 8.8.8.8, still land in AdGuard. The router stops offering itself for DNS
-   over IPv6 and refuses such lookups, because AdGuard could not tell which device
-   they come from.
-3. The router sends the app its list of MAC and IP addresses once a minute, with
-   the line in `router/crontab`. The app has no router login. It accepts the
-   list only from the router's address.
-
-See `router/README.md` for where each setting is in the web interface.
-
-Names ending in `.lan` stop working on the devices: only the router's dnsmasq
-knows them, and AdGuard answers that there is no such name.
-
-The router's own lookups, for the time and for its lists, come from the router's
-address. No profile applies to it, only AdGuard's own settings: a router without a
-clock battery has to reach its time servers whatever *Everything else* is on.
+The app's updater is a separate program, started by an event on OpenWrt's `ubus`, the
+one thing that the app's user may send. So a mistake in the web page's code gives
+nobody the rights of root.
 
 ## Identity
 
@@ -101,8 +93,6 @@ Firefox.
 | [Blocky](https://0xerr0r.github.io/blocky/latest/configuration/) | Yes, with schedules | Yes, documented | No web interface; configured in a file |
 | [eBlocker](https://eblocker.org/en/) | Per-child users and time limits | Not found in its documentation | Replaces AdGuard; parental guide is from 2021 |
 | [Ferrous DNS](https://github.com/ferrous-networking/ferrous-dns) | Yes, with schedules | Not documented | Started January 2026, 53 stars |
-
-They see one device, too, until the router change is made.
 
 Add-ons for AdGuard: [Lantern Watch](https://github.com/LanternWatchApp/lantern-watch)
 runs on GL.iNet routers and has no only-listed-sites mode.

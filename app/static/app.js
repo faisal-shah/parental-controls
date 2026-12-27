@@ -354,7 +354,7 @@ async function pairSheet() {
   const stop = () => { if (state.pairing) api("pairing/stop", {}).catch(() => {}); };
   let shown = "";
   const update = () => {
-    const p = state.pairing, now = p ? (p.mac ? "found" : p.ip ? "wait" : p.code) : "over";
+    const p = state.pairing, now = p ? (p.mac ? "found" : p.code) : "over";
     if (now === shown) return;
     shown = now;
     if (now === "found") {
@@ -364,9 +364,7 @@ async function pairSheet() {
     }
     if (now === "over") return sheet("The code has run out", '<button class="main" id="again">Get a new code</button>',
       {update, closed: stop}), $("again").onclick = () => pairSheet();
-    sheet("Add a device", now === "wait"
-      ? '<p>Got the code. Waiting for the router to say which device it is, up to a minute.</p><p class="wait">Looking for it</p>'
-      : `<p>On the device, connected to the children's Wi-Fi, open</p>
+    sheet("Add a device", `<p>On the device, connected to this router's Wi-Fi, open</p>
         <p class="site">${esc(state.setup_url)}</p><p>and type this code:</p>
         <div class="code" aria-label="${p.code.split("").join(" ")}">${p.code.split("").map(d => `<span>${d}</span>`).join("")}</div>
         <p class="wait soft">Waiting for the device</p>`, {update, closed: stop});
@@ -640,27 +638,26 @@ async function updateSheet() {
     const top = $("sheet").scrollTop, {installed, newer, earlier, doing, result, busy} = now;
     const newest = newer[0];
     sheet("About this app", `<div class="now"><b>Version ${installed.number}</b><span>${day(installed.at)}, ${commit(installed)}</span><span class="soft">${esc(installed.says)}</span></div>
-      ${busy ? `<p class="wait">${doing ? `Installing version ${doing.number}. The app restarts, so this page may pause` : "Working on it"}</p>`
+      ${busy ? `<p class="wait">${doing ? `Installing version ${doing.number}. The app restarts, so this page may pause` : "Looking for newer versions"}</p>`
         : result ? `<div class="said ${result.ok ? "" : "bad"}"><p>${esc(result.text)}</p>${result.log ? `<details><summary>What it said</summary><pre>${esc(result.log)}</pre></details>` : ""}</div>` : ""}
       ${now.problem ? `<div class="said bad"><p>${esc(now.problem)}</p></div>` : ""}
       ${newest ? `<h3>${plural(newer.length, "newer version")}</h3><ul class="rows">${newer.slice(0, 10).map(c => row(c)).join("")}</ul>
-        <button class="main" data-to="${newest.hash}">Update to version ${newest.number}</button>`
-        : now.problem ? "" : `<p>${now.checked ? `This is the newest version. Last checked ${clockTime(now.checked)}.` : "Not checked for updates yet."}</p>`}
-      <button class="plain" id="check">Check for updates</button>
-      <div>${toggle("auto", now.auto, "Update automatically")}
-        <p class="soft">Every night around 4 AM. If a new version does not start, the app goes back by itself.</p></div>
-      ${earlier.length ? `<h3>Go back to an earlier version</h3><p class="soft">It brings back that version's profiles too. Your devices and schedules stay, but one that uses a profile that version does not have goes to its default.${now.auto ? " Automatic updates then switch off, so that it stays there." : ""}</p>
+        <button class="main" data-to="${newest.hash}">Update to version ${newest.number}</button>
+        <p class="soft">If it does not start, the app goes back by itself.</p>`
+        : now.problem || busy ? "" : `<p>${now.checked ? `On ${day(now.checked)} this was the newest version.` : "Not checked for updates yet."}</p>`}
+      <button class="plain" id="check">Check again</button>
+      <p class="soft">The app looks for updates only when you open this, and installs one only when you tap it.</p>
+      ${earlier.length ? `<h3>Go back to an earlier version</h3><p class="soft">It brings back that version's profiles too. Your devices and schedules stay, but one that uses a profile that version does not have goes to its default.</p>
         <ul class="rows">${earlier.map(c => row(c, `<button class="plain" data-to="${c.hash}" data-back>Go back</button>`)).join("")}</ul>` : ""}`,
       {closed: () => clearTimeout(timer)});
     $("sheet").scrollTop = top;
     const body = $("sheet-body");
-    body.querySelectorAll("[data-to], #check, #auto").forEach(b => { b.disabled = busy; });
+    body.querySelectorAll("[data-to], #check").forEach(b => { b.disabled = busy; });
     body.querySelectorAll("[data-to]").forEach(b => {
       const go = () => ask({do: "to", hash: b.dataset.to});
       b.onclick = () => "back" in b.dataset ? sure(b, "Tap again", go) : go();
     });
     $("check").onclick = () => ask({do: "check"});
-    $("auto").onclick = () => ask({do: "auto", on: !now.auto});
   };
   const take = next => {
     if (next.installed.hash !== start) {  // the page may be new too
@@ -689,7 +686,8 @@ async function updateSheet() {
     }
   };
   render();
-  timer = setTimeout(watch, 1000);
+  if (now.busy) timer = setTimeout(watch, 1000);
+  else ask({do: "check"});
 }
 
 function askLogin() {

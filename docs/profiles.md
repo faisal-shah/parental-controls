@@ -7,11 +7,12 @@ add or remove some.
 ## Using your own
 
 1. Fork this repo and edit `profiles.json`, or keep a copy elsewhere and point
-   `PROFILES` in `/etc/modes.env` at it. The copy must be readable by everyone
-   on that machine, because the app does not run as root.
+   `profiles` in `/etc/config/modes` at it. The copy must be readable by everyone
+   on the router, because the app does not run as root.
 2. `python3 app/server.py check` finds mistakes and says where they are.
 3. Push it, and update in the app: *Version*, at the foot of the page. With a
-   copy elsewhere, run `app/install.sh` on the server.
+   copy elsewhere, `service modes check` and then `service modes restart` on the
+   router.
 
 The app writes the rules into AdGuard. Nothing is pasted or set up there per
 profile.

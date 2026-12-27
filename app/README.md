@@ -1,7 +1,8 @@
 # Modes
 
 A web page that puts each device on a profile. It tells AdGuard Home, which does
-the filtering. Python 3.11 or later, no other packages.
+the filtering. It runs on the router, on Python 3.13 and nothing
+else.
 
 What a profile is and how to write one: [docs/profiles.md](../docs/profiles.md).
 A device's *mode*, in the code and the state, is the id of its profile.
@@ -13,60 +14,53 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `static/index.html`, `app.js` | The parent's page |
 | `static/setup.html`, `setup.js` | The page a child's device opens |
 | `static/profile.js`, `app.css`, `pictures/` | How a profile looks, for both |
-| `install.sh`, `remove.sh`, `modes.service`, `modes.env.example` | Installing, and taking out again |
-| `updater.py`, `modes-update.service`, `.path`, `.timer` | Updating and going back, from the page or at night |
+| `install.sh`, `modes.init` | Installing, and the service |
+| `updater.py`, `modes-update.init` | Updating and going back, from the page |
 
-## Install and update
-
-On Proxmox, `proxmox/create.sh` does all of this in a new container; see the
-[main README](../README.md#2-the-app). On Debian 12 or later, as root:
+## Install
 
 ```sh
-git clone https://github.com/faisal-shah/parental-controls /opt/parental-controls
-cd /opt/parental-controls
-app/install.sh                             # creates /etc/modes.env
-nano /etc/modes.env                        # fill it in; each line is explained there
-timedatectl set-timezone Region/City       # schedules use this machine's clock
-app/install.sh                             # starts the app
+sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/main/app/install.sh)"
 ```
 
-Then open `http://APP_IP/` and log in. Updates are made in the app, below.
+on the router, as the [main README](../README.md#2-the-app) says. Settings are in
+`/etc/config/modes`:
 
-| To | Run, as root |
+| Option | |
 |---|---|
-| Apply a change to `/etc/modes.env`, or to a copy of the profiles | `/opt/parental-controls/app/install.sh`. It keeps the version that runs, also after *Go back* |
-| Update without the page | `git -C /opt/parental-controls pull` and then `/opt/parental-controls/app/install.sh` |
+| `adguard_user`, `adguard_password` | AdGuard's login |
+| `password` | The app's, at least 8 characters |
+| `adguard_url` | `http://127.0.0.1:3000` if left out |
+| `port` | 8080 |
+| `network` | `lan`: the OpenWrt network whose devices are filtered |
+| `profiles` | Your own `profiles.json`, for example `/opt/modes/profiles.json`; the version's own if left out |
+| `repository`, `branch` | Where updates come from: `faisal-shah/parental-controls` and `main` |
 
-`install.sh` checks the profiles first. If there is a mistake it says where, and
-the running app is left alone. A restart takes about a second and AdGuard keeps
-filtering meanwhile. It then watches the app for 40 seconds, and if it does not
-keep running, brings back the version from before. Pages that are open reload
-themselves.
-
-If the service fails with `status=226/NAMESPACE` in a Proxmox container, turn on
-the container's Nesting option. If AdGuard's own page is on port 80 of the same
-machine, set `MODES_PORT`; the setup page's address then needs the port too.
+| To | Run |
+|---|---|
+| Change a setting | `uci set modes.main.port=8081; uci commit modes; service modes restart` |
+| Look at the settings and profiles for mistakes | `service modes check` |
+| Update without the page | The installation, again |
+| Take the app out | `service modes remove`. Every device follows AdGuard's own settings, as before the app. The devices are kept, and the installation brings them back; to forget them too, delete `/opt/modes` and `/etc/config/modes` |
 
 ## When something is wrong
-
-Commands are for the machine the app is on. If `proxmox/create.sh` made it, open the
-Proxmox server's *Shell* and run `pct enter NUMBER` first, with the container's number.
 
 | What | Do |
 |---|---|
 | A site or device does not work | Put the device on another profile. If that does not help, it is not this app |
 | The page shows a yellow message | It says what is wrong and what to do |
 | A new version misbehaves | *Version* at the foot of the page, *Go back* |
-| The page does not open | Devices keep their last profiles. `systemctl restart modes`; `journalctl -u modes -n 20` says why it stopped |
-| Take the app out | `/opt/parental-controls/app/remove.sh`. Every device follows AdGuard's own settings, as before the app. `install.sh` brings it back with its devices |
-| The app's container was deleted without `remove.sh` | What it made stays in AdGuard. Install the app again and set up the same devices: it takes over its old entries, and names any left. Or remove them in AdGuard: *Settings > Client settings*, and in *Custom filtering rules* the lines between the two that start with `! Modes app` |
-| No device behind the router can open anything | If AdGuard runs, `sh /root/apply.sh undo` on the router, or untick two rules on its web page: [router/README.md](../router/README.md#if-no-device-can-open-anything) |
+| The page does not open | Devices keep their last profiles. On the router's page, System > Startup, restart `modes`; `logread -e modes` says why it stopped |
 
 ## Versions and updates
 
-*Version N*, at the foot of the page, shows the running version with its git
-commit, what is newer, and the last ten versions to go back to. A version is a
-commit on the branch the clone follows; its number is its place in the history.
+*Version N*, at the foot of the page, looks for newer versions and shows what they
+change, with a button to install the newest. **Nothing is looked for or installed by
+itself**: this is a router, so a person decides what new code it runs. Below it are
+the versions that ran here before, up to four, to go back to; that needs no internet.
+
+A version is a commit on the followed branch, and its number is its place in the
+history.
 
 ```mermaid
 sequenceDiagram
@@ -75,11 +69,9 @@ sequenceDiagram
     participant U as updater.py, root
     participant G as GitHub
     P->>A: update to version 13
-    A->>U: request file in /run/modes
-    Note over U: systemd starts it for the file,<br/>and every night around 4 AM
-    U->>G: git fetch, when checking
-    U->>U: is it in the branch's history?
-    U->>U: unpack it beside the running one,<br/>note that an update is under way
+    A->>U: request file, and an event that starts it
+    U->>G: download that version, over HTTPS
+    U->>U: unpack it beside the running one,<br/>and look at the settings and profiles with it
     U->>A: start the new version, watch it for 40 s
     alt it does not start or stops, or the power went
         U->>A: start the version before again,<br/>with its devices and schedules
@@ -87,29 +79,21 @@ sequenceDiagram
     U-->>P: what happened, through the status file
 ```
 
-- **Automatic updates** are off until switched on. They then install the newest
-  version at night. One that did not start is not tried again.
-- **Each version has its own folder**, in `/var/lib/modes-update/versions/`. The
-  one that ran before is untouched until the new one has proved itself. An update
-  cut short by a power failure is undone at the next start.
-- **Going back** also brings back that version's `profiles.json`, and switches
-  automatic updates off. Devices and schedules stay. Versions from before
-  `updater.py` existed are not offered.
-- **Files edited in the clone** would be missing from a new version, so the update
-  is refused and names them. Keep changes in a fork, or use `PROFILES`.
-- Whoever can push to the repo the clone follows can run code as root on this
-  machine once an update is installed. Protect that account, or follow a fork
-  that you update yourself.
+- **Each version has its own folder** in `/opt/modes/versions/`. An update cut short
+  by a power failure is undone when the router starts.
+- **Going back** also brings back that version's `profiles.json`. Devices and
+  schedules stay.
+- Whoever can push to that branch can write code that runs as root on this router
+  once it is installed. Protect that account, or follow a fork: `repository`.
 
-`journalctl -u modes-update` has the updater's log.
+`logread -e modes-update` has the updater's log.
 
 ## What it does in AdGuard
 
-- **Rules**, in Filters > Custom filtering rules, between two comment lines: one
-  that gives the setup page its address, then those of each profile. The rest of
-  that page is yours.
+- **Rules**, in Filters > Custom filtering rules, between two comment lines.
+  The rest of that page is yours.
 - **Clients**, one for each device, with its profile's settings, and *Everything
-  else*. That one has the children's whole network as its address and so catches
+  else*. That one has the router's whole network as its address and so catches
   every device that is not set up. Clients made in AdGuard are left alone, and one
   that has the address of a device here is named on the page. The exception is a
   client with nothing but the MAC address of a device set up here, and perhaps
@@ -127,15 +111,13 @@ that moment where the profile follows them.
 
 ## Which device is which
 
-A device is its MAC address. The router posts its list of MAC and IP addresses
-to `/router/devices` every minute, and the app keeps the IP addresses in AdGuard
-current. It takes the list only from `ROUTER_IP`.
+A device is its MAC address. Every second the app reads the router's DHCP leases and
+its table of neighbours, and when an address changes it tells AdGuard.
 
-To add a device, tap *Add a device* and type the code on it, at
-`http://setup.home.arpa`; or tap *Set up* beside it in the list of devices on the
-network. A device with a new MAC address, or an IP address that two devices
-claim, counts as not set up. A device that is missing from the router's list keeps
-its address for 12 hours, unless another device gets it.
+To add a device, tap *Add a device* and type the code on it, at the address shown; or
+tap *Set up* beside it in the list of devices on the network. A device with a new MAC
+address, or an IP address that two devices claim, counts as not set up. A device that
+is away keeps its address, unless another device gets it.
 
 ## Timers and schedules
 
@@ -171,16 +153,15 @@ minute.
 
 ## State and security
 
-- State is one file, `/var/lib/modes/modes.json`. To start over, run
-  `remove.sh`, delete it, and run `install.sh`.
+- State is one file, `/opt/modes/state/modes.json`, written only when something changes.
 - The page is plain HTTP, for a home network. Do not expose it to the internet.
-- The app runs without rights of its own. It cannot update itself, only ask
-  `updater.py`, which takes nothing but a version from the branch's history.
+- The app runs as a user without rights. It cannot update itself, only ask
+  `updater.py`, which takes nothing but a version from its own list.
 - One password. Eight wrong tries from an address lock
   it out for five minutes. A login lasts 180 days on a device.
-- `/etc/modes.env` holds that password and AdGuard's administrator password. Only
+- `/etc/config/modes` holds that password and AdGuard's administrator password. Only
   root can read it.
-- The setup page is open to the children's network. It only takes the code and
+- The setup page is open to every device. It only takes the code and
   shows the device its own profile.
 
 The font is Nunito, under the SIL Open Font License

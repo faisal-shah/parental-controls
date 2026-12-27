@@ -11,7 +11,7 @@ It is built from parts that each do one job:
 | Cloudflare for Families | The DNS service AdGuard asks. Blocks malware and adult sites again | Settings below |
 | Profiles | Say what a device may open: Study, AdGuard and AdGuard off here, or your own | `profiles.json`, `sites/` |
 | Modes, a small web app | Puts each device on a profile, by hand, by timer or by schedule, and gives AdGuard the rules | `app/` |
-| OpenWrt router | Sends all DNS to AdGuard and lets it see which device asks | `router/` |
+| OpenWrt router | Runs both, and sends every DNS lookup to AdGuard | Settings below |
 | Browser policies | Close the ways around it inside Chrome and Firefox | `browsers/` |
 | Lab | Tests all of it without touching the real network | `lab/` |
 
@@ -19,51 +19,42 @@ It is built from parts that each do one job:
 
 ```mermaid
 flowchart LR
-    subgraph children["Children's network"]
-        D[Devices]
-        R["OpenWrt router<br/>router/"]
-    end
-    subgraph server["Server: one machine or two"]
-        A["AdGuard Home"]
-        M["Modes app<br/>app/"]
-    end
+    D[Devices] -->|every DNS lookup| A
     P[Parent's phone] -->|web page| M
-    D -->|every DNS lookup| R
-    R -->|"port 53, with the device's own address"| A
-    R -->|"which MAC has which IP, every minute"| M
+    subgraph router["OpenWrt router"]
+        M["Modes app<br/>app/"] -->|"API: the profiles' rules, and which device is on which"| A["AdGuard Home"]
+        L["DHCP leases and<br/>neighbour table"] -->|which device has which address| M
+        A -->|".lan names"| N[dnsmasq]
+    end
     G["profiles.json, sites/"] --> M
-    M -->|"API: the profiles' rules, and which device is on which"| A
     A -->|what it lets through| C["Cloudflare for Families<br/>1.1.1.3"]
 ```
 
 The app is not in the path of any traffic. If it stops, AdGuard keeps filtering
-with the last settings. If AdGuard stops, nothing resolves: the children's network
-has no other DNS.
+with the last settings. If AdGuard stops, nothing resolves, until OpenWrt has
+started it again.
 
 ## What it assumes
 
-- An always-on machine runs AdGuard Home. The app runs on the same machine or
-  another, in its own container for example. Both have fixed addresses.
-- The children's devices are behind an OpenWrt router of their own, and the
-  server is on the outside of it. With one router for everyone the route and the
-  NAT rules are not needed; this has not been tested.
+- A router with OpenWrt 25.12 or later, about 40 MB of free storage and 200 MB of
+  free memory. Tested on a Linksys E8450.
+- It filters the devices that get their internet from this router. It can stand
+  behind another router; what is connected to that one is not filtered.
 - AdGuard's administrator login is for parents. The app holds it, because
   AdGuard has no lesser one.
 - A profile belongs to a device. People who share a device share it.
-- The children do not administer the router, the server or their computers.
+- The children do not administer the router or their computers.
 
 ## What is yours and what is the repo's
 
 The repo holds nothing about a particular network, so every installation can
 follow it as it is.
 
-| On your own machines only | Holds |
+| On the router only | Holds |
 |---|---|
-| `/etc/modes.env` | AdGuard's address and login, the router's address, the children's network, the app's password |
-| `/var/lib/modes/` | Your devices, their profiles and schedules. The app writes it |
-| `/var/lib/modes-update/` | The installed version and its files, and whether to update automatically |
-| `PROFILES=` in `/etc/modes.env` | Optional: a `profiles.json` of your own, elsewhere |
-| AdGuard and the router | Their settings, from the steps below |
+| `/etc/config/modes` | AdGuard's login, the app's password, and optional settings |
+| `/opt/modes/state/` | Your devices, their profiles and schedules. The app writes it |
+| `/etc/adguardhome/`, `/opt/adguardhome/` | AdGuard's settings; its lists, history and statistics |
 
 ## What happens to a lookup
 
@@ -104,7 +95,7 @@ and its alternatives in [docs/modes.md](docs/modes.md).
 | Layer | What gets past without it |
 |---|---|
 | AdGuard Home | Everything |
-| Router sends port 53 to AdGuard | A device with its own DNS setting, such as 8.8.8.8 |
+| Router sends all of port 53 to AdGuard | A device with its own DNS setting, such as 8.8.8.8 |
 | Browser policies, DNS over HTTPS off | A browser that does its lookups inside HTTPS |
 | Cloudflare for Families | Adult and malware sites AdGuard's lists miss, and all of them in AdGuard off |
 | Safe search in AdGuard | Explicit results from a search engine that is itself allowed |
@@ -116,13 +107,50 @@ app with its own DNS over HTTPS server (OpenWrt's banIP can block
 
 ## Setting it up
 
-In this order. Each step works on its own, and a later one can be left out.
+In this order. Make a backup first, on the router's page: System > Backup / Flash
+Firmware, *Generate archive*. Restoring it there undoes everything.
 
-### 1. AdGuard Home
+The commands are for the router's shell, `ssh root@` and its address, which is
+192.168.10.1 in these examples. Every setting shows in the router's web page too.
+
+### 1. AdGuard Home on the router
+
+```sh
+apk update && apk add adguardhome
+uci set adguardhome.config.work_dir=/opt/adguardhome    # the default is lost at each restart
+uci commit adguardhome
+
+uci set dhcp.@dnsmasq[0].port=54                        # dnsmasq keeps DHCP and .lan names
+uci set dhcp.@dnsmasq[0].localuse=0                     # the router looks names up without AdGuard
+uci add_list dhcp.lan.dhcp_option=6,192.168.10.1        # devices ask the router, now AdGuard
+uci set dhcp.lan.dns_service=0                          # and not over IPv6
+uci commit dhcp
+
+uci set network.wan.peerdns=0                           # what the router itself asks
+uci add_list network.wan.dns=1.1.1.3
+uci add_list network.wan.dns=1.0.0.3
+uci commit network
+
+uci set firewall.intercept_dns=redirect                 # a device with its own DNS setting
+uci set firewall.intercept_dns.name=Intercept-DNS       # gets AdGuard all the same
+uci set firewall.intercept_dns.target=DNAT
+uci set firewall.intercept_dns.family=any
+uci set firewall.intercept_dns.src=lan
+uci set firewall.intercept_dns.src_dport=53
+uci commit firewall
+reboot
+```
+
+Then open `http://192.168.10.1:3000` and go through AdGuard's own setup: web page on
+port 3000, DNS server on port 53 of **192.168.10.1 only**. On all addresses it would
+also answer over IPv6, where neither AdGuard nor the app can tell the devices apart;
+and dnsmasq has some of them. Then set:
 
 | Setting | Page | Value |
 |---|---|---|
-| Upstream DNS servers | Settings > DNS settings | [Cloudflare for Families](https://developers.cloudflare.com/1.1.1.1/setup/): `1.1.1.3`, `1.0.0.3`, `2606:4700:4700::1113`, `2606:4700:4700::1003` |
+| Upstream DNS servers | Settings > DNS settings | [Cloudflare for Families](https://developers.cloudflare.com/1.1.1.1/setup/): `1.1.1.3`, `1.0.0.3`, `2606:4700:4700::1113`, `2606:4700:4700::1003`, and `[/lan/]127.0.0.1:54` for the names of your own devices |
+| Private reverse DNS servers | Settings > DNS settings | `127.0.0.1:54`, and *Enable reverse resolving of clients' IP addresses*: the query log then shows names |
+| Query log | Settings > General settings | 7 days. A router has little storage, and a day of a busy household is about 1 MB there |
 | Rate limit | Settings > DNS settings | `1000`. The default, 20 a second, counts a whole /24 network, and one page can need more |
 | Safe search, parental control, safe browsing | Settings > General settings | On |
 | Block lists | Filters > DNS blocklists | AdGuard DNS filter, and any others |
@@ -146,35 +174,52 @@ every device.
 
 ### 2. The app
 
-On Proxmox VE 8, in the shell of the Proxmox host:
-
 ```sh
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/faisal-shah/parental-controls/main/proxmox/create.sh)"
+sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/main/app/install.sh)"
 ```
 
-It asks for the addresses and logins, checks them, and makes an unprivileged
-Debian 12 container with the app in it: 1 core, 256 MB of memory, 2 GB of disk. If
-a step fails it removes that container again. It can also give AdGuard's container
-the route that step 3 needs.
+It asks for AdGuard's login and a password for the app, and says where to open it:
+port 8080 of the router's address. Save that page to the phone's home screen. Until a
+device is set up there it follows AdGuard's own settings. [app/README.md](app/README.md)
+has the details.
 
-On any other Debian 12 or later machine, as root:
+To reach AdGuard and the app from the network outside this router too, for example
+from a phone on the main router's Wi-Fi, open them to that network only:
 
 ```sh
-git clone https://github.com/faisal-shah/parental-controls /opt/parental-controls
-/opt/parental-controls/app/install.sh    # creates /etc/modes.env; fill it in, then run again
+uci set firewall.adguard_modes=rule
+uci set firewall.adguard_modes.name=Allow-WAN-AdGuard-Modes
+uci set firewall.adguard_modes.family=ipv4
+uci set firewall.adguard_modes.proto=tcp
+uci set firewall.adguard_modes.src=wan
+uci set firewall.adguard_modes.src_ip=192.168.20.0/24    # that network
+uci set firewall.adguard_modes.dest_port='3000 8080'
+uci set firewall.adguard_modes.target=ACCEPT
+uci commit firewall && service firewall reload
 ```
 
-[app/README.md](app/README.md) has the details. The app shows its version, and can
-update itself, by hand or every night, and go back; `app/remove.sh` takes it out
-again without a trace in AdGuard. Until step 3 no
-profile has any effect: every device keeps AdGuard's own settings.
+## If no device can open anything
 
-### 3. The router
+1. See whether a device on the main router can. If not, it is the internet
+   connection, and nothing here helps.
+2. On the router's page, `http://192.168.10.1`, open System > Startup and restart
+   `adguardhome`. If that does not help, restart the router.
+3. To do without AdGuard for now, open Network > Firewall > Port Forwards, edit
+   `Intercept-DNS` and enter `1.1.1.3` as the internal IP address, internal zone `wan`.
+   Save & Apply. The devices then have internet with only Cloudflare's filter. Empty
+   both again to go back.
 
-[router/README.md](router/README.md) has the steps, and how to undo them. Test it
-first with `lab/devices.py`.
+## A new OpenWrt version
 
-### 4. The computers' browsers
+Use System > Attended Sysupgrade on the router's page: it puts AdGuard and Python
+into the new system. The settings of both programs, the app and its devices are kept.
+AdGuard's history starts anew. After an upgrade by another way, run the `apk add` and
+the app's installation again.
+
+AdGuard is updated with the router's packages, on System > Software, not on its own
+page.
+
+## The computers' browsers
 
 ```sh
 sudo browsers/install.sh    # Linux
@@ -200,7 +245,7 @@ the browsers; `chrome://policy` and `about:policies` show what is active.
 
 In Firefox a user can still clear the history by hand, and in either browser can
 delete the files it is kept in. AdGuard's query log is the record a child cannot
-reach: names of sites, not pages, per device once step 3 is done.
+reach: names of sites, not pages, per device.
 
 Chromium, Edge and Brave read other folders and are not covered, nor are phones
 and tablets. Safari is not either: Apple accepts its
@@ -217,10 +262,9 @@ to install.
 | Changed | Run |
 |---|---|
 | `app/` | `lab/app_test.py --shots DIR`, `lab/fault_test.py` |
-| `app/install.sh`, `app/remove.sh`, `app/updater.py`, `app/modes*` | `lab/install_test.py IMAGE` |
-| `proxmox/` | `lab/proxmox_test.py IMAGE` |
+| `app/updater.py` | `lab/update_test.py` |
+| `app/install.sh`, `app/*.init` | On a router: [lab/README.md](lab/README.md#on-a-router) |
 | `profiles.json` | `app/server.py check` |
-| `router/`, or how the app talks to the router | `lab/devices.py IMAGE` |
 | `browsers/*.json` | `browsers/build-mac.py` |
 | `sites/` | `app/server.py check`, `lab/run.py SITE` |
 | The rule's form, in `app/profiles.py` | `lab/rule_forms.py`, `lab/app_test.py` |

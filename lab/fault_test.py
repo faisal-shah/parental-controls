@@ -10,7 +10,7 @@ clock and the parent do things in any order.
 
 It runs the app's own logic in this process, against a private AdGuard Home:
 
-- Every action a parent, the clock or the router can cause is broken at each of its
+- Every action a parent, the clock or a device can cause is broken at each of its
   calls to AdGuard and each time it saves: the call never arrives, or it is carried
   out and the answer is lost, or AdGuard stays away. After the repair that follows,
   AdGuard must hold exactly what it holds when nothing breaks.
@@ -38,6 +38,7 @@ sys.dont_write_bytecode = True
 import profiles
 import server
 
+LAN = ipaddress.IPv4Interface("127.0.1.1/24")
 IPAD, LAPTOP, PHONE = "16:00:00:00:00:01", "5c:00:00:00:00:02", "5c:00:00:00:00:03"
 WRITES = ("clients/add", "clients/update", "clients/delete", "filtering/set_rules", "protection")
 failures = 0
@@ -70,14 +71,15 @@ class Broken(server.AdGuard):
 
 
 def config(test: agh.TestAGH, folder: Path) -> server.Config:
-    return server.Config(f"http://127.0.0.1:{test.http_port}", test.user, test.password, ipaddress.IPv4Address("127.0.0.5"),
-                         ipaddress.IPv4Network("127.0.1.0/24"), "x" * 8, folder / "modes.json", "127.0.0.1", 80,
-                         "setup.home.arpa", profiles.FILE, folder / "none", None)
+    return server.Config(f"http://127.0.0.1:{test.http_port}", test.user, test.password, LAN, "x" * 8, folder / "modes.json", 80,
+                         profiles.FILE, folder / "none", folder / "none", folder / "none", folder / "none")
 
 
-def hosts(**places: str) -> dict:
+def move(modes: server.Modes, **places: str) -> None:
+    """From now on the router sees these devices at these addresses."""
     names = {"ipad": IPAD, "laptop": LAPTOP, "phone": PHONE}
-    return {names[k]: {"ipaddrs": [v], "name": k} for k, v in places.items()}
+    modes.read_network = lambda: {names[k]: {"ips": [v], "name": k} for k, v in places.items()}
+    modes.tick(full=False)
 
 
 def shown_and_there(modes: server.Modes, foreign: set[str]) -> str:
@@ -89,7 +91,7 @@ def shown_and_there(modes: server.Modes, foreign: set[str]) -> str:
     now = modes.addresses()
     for name, entry in entries.items():
         p, client = modes.profiles[entry["mode"]], clients[name]
-        ids = {str(modes.config.children_net)} if entry["mac"] == server.OTHERS else {entry["mac"], *now.get(entry["mac"], [])}
+        ids = {str(modes.config.lan.network)} if entry["mac"] == server.OTHERS else {entry["mac"], *now.get(entry["mac"], [])}
         tags = [modes.state["tags"][p.id]] if p.has_rules else []
         if set(client["ids"]) != ids or (client["tags"] or []) != tags or client["filtering_enabled"] != p.lists:
             return f"{name}: {client['ids']} {client['tags']} instead of {sorted(ids)} {tags}"
@@ -126,7 +128,6 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
 
     def later(m: server.Modes, minutes: int) -> None:
         clock[0] += 60 * minutes
-        m.state["hosts_at"] = int(clock[0])
         m.tick(full=False)
 
     timer = lambda m: m.set_modes([{"mac": LAPTOP, "mode": "adguard-off", "minutes": 30}])
@@ -146,11 +147,11 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
         "a period ends": ([plan, lambda m: later(m, 61)], [lambda m: later(m, 60)]),
         "a device's own period begins": ([lambda m: m.set_schedule({"mac": LAPTOP, "changes": PLAN, "follows": True})], [lambda m: later(m, 61)]),
         "schedules are switched off": ([plan, lambda m: later(m, 61)], [lambda m: m.switch_schedules(False)]),
-        "a device moves": ([], [lambda m: m.take_hosts(hosts(**HOSTS | {"ipad": "127.0.1.31"}))]),
-        "two devices swap addresses": ([], [lambda m: m.take_hosts(hosts(**HOSTS | {"ipad": "127.0.1.12", "laptop": "127.0.1.11"}))]),
-        "a device goes to sleep": ([], [lambda m: m.take_hosts(hosts(laptop="127.0.1.12"))]),
-        "a sleeping device's address goes to another": ([lambda m: m.take_hosts(hosts(laptop="127.0.1.12"))],
-                                                        [lambda m: m.take_hosts(hosts(laptop="127.0.1.12", phone="127.0.1.11"))]),
+        "a device moves": ([], [lambda m: move(m, **HOSTS | {"ipad": "127.0.1.31"})]),
+        "two devices swap addresses": ([], [lambda m: move(m, **HOSTS | {"ipad": "127.0.1.12", "laptop": "127.0.1.11"})]),
+        "a device goes to sleep": ([], [lambda m: move(m, laptop="127.0.1.12")]),
+        "a sleeping device's address goes to another": ([lambda m: move(m, laptop="127.0.1.12")],
+                                                        [lambda m: move(m, laptop="127.0.1.12", phone="127.0.1.11")]),
         "protection is switched off": ([], [lambda m: m.set_protection(False, None)]),
         "protection is switched on": ([lambda m: m.set_protection(False, None)], [lambda m: m.set_protection(True, None)]),
         "a device that clashes with a hand-made client": ([], [lambda m: m.put_device({"mac": PHONE, "name": "Phone", "mode": "study"})]),
@@ -168,7 +169,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
         (folder / "modes.json").unlink(missing_ok=True)
         adguard = Broken(config(test, folder))
         modes = server.Modes(config(test, folder), adguard, catalog)
-        modes.take_hosts(hosts(**HOSTS))
+        move(modes, **HOSTS)
         modes.put_device({"mac": IPAD, "name": "iPad", "mode": "study"})
         modes.put_device({"mac": LAPTOP, "name": "Laptop", "mode": "adguard"})
         for do in first:
@@ -220,9 +221,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
                 modes.write, adguard.at = write, None
                 # Half a minute later, or after a restart of the app.
                 again = server.Modes(modes.config, adguard, catalog) if restart else modes
-                if restart and "hosts" not in what:  # the router sends its list every minute
-                    again.take_hosts(modes.state["hosts"] and {m: {"ipaddrs": h["ips"], "name": h["name"]} for m, h in modes.state["hosts"].items()
-                                                              if h.get("seen") == modes.state["hosts_at"]})
+                again.read_network = modes.read_network
                 again.tick(full=True)
                 if (now := contents(again)) not in right:
                     bad = f"AdGuard holds {now[:600]} instead of {right[-1][:600]}"
@@ -269,12 +268,12 @@ def days(seed: int) -> None:
     bad = ""
     try:
         with tempfile.TemporaryDirectory() as folder:
-            conf = server.Config("", "", "", ipaddress.IPv4Address("127.0.0.5"), ipaddress.IPv4Network("127.0.1.0/24"), "x" * 8,
-                                 Path(folder) / "m.json", "127.0.0.1", 80, "s", profiles.FILE, Path(folder) / "none", None)
+            nowhere = Path(folder, "none")
+            conf = server.Config("", "", "", LAN, "x" * 8, Path(folder, "m.json"), 80, profiles.FILE, nowhere, nowhere, nowhere, nowhere)
             for run in range(400):
                 modes = server.Modes(conf, Nothing(), profiles.Profiles.load())
                 modes.sync = modes.save = lambda: None
-                modes.adguard_problems = dict
+                modes.adguard_problems = modes.read_network = dict
                 device = server.new_entry(IPAD, "iPad", "adguard")
                 modes.state["devices"] = [device]
                 # `outside`: last chosen outside a period. `taken`: a period has begun
@@ -285,7 +284,6 @@ def days(seed: int) -> None:
                     changed = clock[0]
                     for _ in range(rng.choice((1, 3, 9, 24, 67))):
                         clock[0] += 600
-                        modes.state["hosts_at"] = int(clock[0])
                         modes.tick(full=False)
                     on = modes.state["schedules_on"]
                     running = modes.in_period(device)
@@ -341,7 +339,7 @@ def login(test: agh.TestAGH, folder: Path) -> None:
         said = adguard.call("status")
     except server.UserError as exc:
         said = str(exc)
-    check("an AdGuard that does not run is said, with its address", said == f"AdGuard at {adguard.url} is not running, though its machine is on", said)
+    check("an AdGuard that does not run is said, with its address", said == f"AdGuard at {adguard.url} is not running", said)
     adguard.url = f"http://127.0.0.1:{test.http_port}"
     adguard.session, adguard.login["password"] = "", "wrong"
     try:

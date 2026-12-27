@@ -9,15 +9,15 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - The app must not know any profile: no profile's id, name, colour or behaviour
   in the code. `lab/app_test.py` runs it with a set it has never seen.
 - Nothing is pasted into AdGuard for a profile; the app writes it.
-- What is particular to a network goes in `/etc/modes.env`, not in the repo.
+- AdGuard and the app run on the OpenWrt router. What is particular to a network goes
+  in `/etc/config/modes` there, not in the repo.
 - The block rule is `*$denyallow=...,dnstype=~CNAME,important`, never `@@` exceptions,
   which switch off safe search, service blocks and the ad list.
 - Lab tests must not touch the DNS, proxy, firewall or browsers of the computer
   they run on. Run `lab/leaktest.py` after changing the sandbox, proxy, harness
   or probe.
 - Run `lab/app_test.py --shots DIR` after changing `app/`, and look at the
-  pictures. Run `lab/devices.py` after changing `router/` or what the router
-  sends the app.
+  pictures.
 - Run `lab/fault_test.py` too after changing how the app talks to AdGuard, saves,
   or follows schedules. A new action of the parent or router goes in its list.
 - Whatever is done in several steps, here or on the router, must end well when it
@@ -26,24 +26,26 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
   not by listing the failures you can think of.
 - Test actions in mixed orders, not only each one from a clean start. For a script
   with several commands, write down what each must do in every state it can meet.
-- After every step of a router test, ask whether a device can still look a name up.
-  Files that are as expected can still leave the house without internet.
+- After every change on a router, ask whether a device can still look a name up.
 - When a second defect turns up in the same part, ask what the part is for and
   whether something simpler does it, before mending it again.
 - A message that tells people to remove or change something must be true, and safe
   to follow, in every state in which it can appear.
-- A test must run on what runs at home: Proxmox's kernel, OpenWrt's image and the
-  same AdGuard version. If it cannot, `lab/README.md` says so.
+- What the lab cannot show is in `lab/README.md`, under *On a router*. Do that after
+  changing `app/install.sh`, an `.init` file, or how the app reads devices.
 - Break a new check once, to see that it can fail.
 - When something fails, show the reason the system gives, in full.
-- Run `lab/install_test.py` after changing `app/install.sh`, `app/updater.py` or a
-  systemd unit. A mistake there reaches every installation that updates itself.
-  Run `lab/proxmox_test.py` after changing `proxmox/create.sh`.
+- Run `lab/update_test.py` after changing `app/updater.py`. A mistake there reaches every
+  router that is updated.
+- Nothing is looked for or installed unless a person taps it: it is their router.
+- Scripts for the router run in BusyBox: POSIX sh, no bash. `shellcheck app/install.sh app/*.init`.
+- The router's flash memory wears out: write a file only when it has changed.
 - An older version may have to run on newer state (going back): add fields to
   `modes.json` and the updater's status file, do not rename or remove them.
 - Every push to the followed branch is a release. Its commit subject is what
   people read in the app.
-- The app uses the standard library only and must run on Python 3.11.
+- The app uses the standard library only, of the packages that `app/install.sh` installs,
+  and must run on Python 3.13.
 - The app is used mostly on phones: check 320 and 390 px, light and dark.
 - Every button shows its new state at once, that it is at work until the answer is
   there, and goes back with a reason if it fails: `api()` in `app.js` does this for

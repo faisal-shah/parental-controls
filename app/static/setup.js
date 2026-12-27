@@ -39,7 +39,7 @@ async function send(e) {
     if (!reply.ok) throw new Error(data.error);
     await look();
   } catch (problem) {
-    error.textContent = problem instanceof TypeError ? "Cannot reach the app. Check that this device is on the children's Wi-Fi, then send the code again." : problem.message;
+    error.textContent = problem instanceof TypeError ? "Cannot reach the app. Check that this device is on this router's Wi-Fi, then send the code again." : problem.message;
   } finally {
     button.classList.remove("busy");
   }
