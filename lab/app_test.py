@@ -646,6 +646,9 @@ def updates(app: App) -> dict:
           and json.loads((app.run / "request").read_text()) == {"do": "to", "hash": "x"})
     check("and the updater is woken", (app.state / "ubus.log").read_text() == 'call service event {"type": "modes.update", "data": {}}\n')
     check("one at a time", app.call("/api/updates", {"do": "check"})[0] == 409)
+    os.utime(app.run / "request", (time.time() - 60,) * 2)
+    now = app.call("/api/updates")[1]["updates"]
+    check("a request that nobody takes is said, and can be made again", not now["busy"] and "does not answer" in now["problem"], now)
     (app.run / "request").unlink()
     (app.state / "ubus-refuses").touch()
     said = app.call("/api/updates", {"do": "check"})

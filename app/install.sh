@@ -59,6 +59,7 @@ updater=$(mktemp)
 trap 'rm -f "$updater"' EXIT
 wget -qO "$updater" "$source/app/updater.py" || fail "GitHub did not give the updater. Is the internet working?"
 python3 -B "$updater" newest
+/etc/init.d/modes-update start # from now on it waits for the app's requests
 . /lib/functions/network.sh
 network_get_ipaddr address "$(uci -q get modes.main.network || echo lan)"
 echo "Open http://$address:$(uci -q get modes.main.port || echo 8080) and log in. The app's clock, which schedules follow, says $(date '+%H:%M %Z')."

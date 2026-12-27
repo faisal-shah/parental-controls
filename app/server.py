@@ -70,6 +70,7 @@ CODE_TRIES = 10  # for each address
 SESSION_SECONDS = 180 * 86400
 MAX_BODY = 64 * 1024
 UPDATE_SECONDS = 900  # after this, an update that has not ended is taken for stopped
+REQUEST_SECONDS = 30  # and a request that nobody took, for lost
 CONNECTIONS = 20  # at once, for each address
 CONNECTIONS_SIDE = 150  # and for the children's network, and for all others
 CONNECTION_SECONDS = 60
@@ -898,8 +899,14 @@ class Modes:
             return None  # damaged; the updater writes a new one
         if not found["installed"]:
             return None  # the first installation has not succeeded yet
-        doing = found["doing"]
-        return {**found, "busy": request.exists() or bool(doing and doing["since"] > time.time() - UPDATE_SECONDS)}
+        doing, waiting = found["doing"], None
+        with contextlib.suppress(FileNotFoundError):
+            waiting = time.time() - request.stat().st_mtime
+        busy = bool(doing and doing["since"] > time.time() - UPDATE_SECONDS)
+        if waiting is not None and waiting > REQUEST_SECONDS and not busy:
+            found["problem"] = ("The updater does not answer. On the router's own page, open System > Startup and start modes-update. "
+                                "If it is not there, run the app's installation again.")
+        return {**found, "busy": busy or (waiting is not None and waiting <= REQUEST_SECONDS)}
 
     def ask_updater(self, data: dict) -> None:
         now = self.updates()
