@@ -84,15 +84,20 @@ class App:
         ubus.chmod(0o755)
         self.start()
 
-    def start(self) -> None:
-        env = {"PATH": f"{self.state}/bin:/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "MODES_STATE": str(self.state / "modes.json"),
+    def command(self, action: str) -> None:
+        subprocess.run(["/usr/bin/python3", str(APP), action], env=self.env(), check=True)
+
+    def env(self) -> dict[str, str]:
+        return {"PATH": f"{self.state}/bin:/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "MODES_STATE": str(self.state / "modes.json"),
                "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": self.server.user,
                "ADGUARD_PASSWORD": self.server.password, "LAN": "127.0.1.1/24",
                "MODES_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
                "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours),
                "MODES_STATUS": str(self.state / "status.json"), "MODES_REQUEST": str(self.run / "request"), "MODES_PORT": str(self.port)}
+
+    def start(self) -> None:
         self.proc = subprocess.Popen(["setpriv", "--pdeathsig", "TERM", "/usr/bin/python3", str(APP)],
-                                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     env=self.env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(100):
             with contextlib.suppress(OSError):
                 socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
@@ -620,6 +625,36 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     app.stop()
     app.start()
     app.cookie = old
+
+    print("Changing the password in the app")
+    change = lambda now, new, source="127.0.0.9": app.call("/api/password", {"password": now, "new": new}, source)
+    login = lambda password: app.call("/api/login", {"password": password}, headers={"Cookie": ""})[0]
+    check("not with a wrong one", change("wrong", "abcdef") == (400, {"error": "The password you use now is not that one"}))
+    check("not to five characters", change(was, "abcde")[0] == 400 and change(was, None)[0] == 400)
+    check("so it is as before", app.call("/api/state")[0] == 200)
+    app.state.chmod(0o500)
+    refused = change(was, "abcdef")
+    app.state.chmod(0o700)
+    check("nor when it cannot be saved", refused[0] == 500 and "as before" in refused[1]["error"] and app.call("/api/state")[0] == 200, refused)
+    check("six characters are enough", change(was, "abcdef")[0] == 200)
+    check("this device stays logged in", app.call("/api/state")[0] == 200 and app.cookie != old)
+    mine, app.cookie = app.cookie, old
+    check("the others are logged out", app.call("/api/state")[0] == 401)
+    check("the old password is not valid", login(was) == 401)
+    app.stop()
+    app.start()
+    check("the new one is, after a restart too", login("abcdef") == 200)
+    app.cookie = mine
+    check("nor is anyone logged out by that", app.call("/api/state")[0] == 200)
+    for _ in range(8):
+        change("guess", "abcdef", "127.0.1.98")
+    check("guessing is stopped here too", change("abcdef", was, "127.0.1.98")[0] == 429)
+    app.cookie = ""
+    check("not without logging in", change("abcdef", "abcdefg")[0] == 401)
+    app.stop()
+    app.command("forget-password")
+    app.start()
+    check("`service modes password` brings the first one back", login("abcdef") == 401 and login(was) == 200)
     app.call("/api/devices/remove", {"mac": IPAD[0]})
 
 
@@ -661,12 +696,36 @@ def updates(app: App) -> dict:
     return status
 
 
+def password_shots(page: object, shot: object) -> None:
+    page.click("#change-password")
+    fields = ("#old-password", "#new-password", "#same-password")
+
+    def attempt(*values: str) -> None:
+        for field, value in zip(fields, values, strict=True):
+            page.fill(field, value)
+        page.click("#passwords .main")
+
+    for values, text in (((PASSWORD, "abcde", "abcde"), "at least 6"), ((PASSWORD, "abcdef", "abcdeg"), "not the same"),
+                         (("wrong", "abcdef", "abcdef"), "not that one")):
+        attempt(*values)
+        page.wait_for_selector(f"#password-error:has-text('{text}')")
+    shot("phone-password")
+    attempt(PASSWORD, "abcdef", "abcdef")
+    page.wait_for_selector("#toast:has-text('Password changed')")
+    check("the page goes on after a new password", page.evaluate("fetch('/api/state').then(r => r.status)") == 200)
+    page.click("#change-password")
+    attempt("abcdef", PASSWORD, PASSWORD)
+    page.wait_for_selector("dialog:not([open])", state="attached")
+
+
 def update_shots(app: App, status: dict, page: object, shot: object) -> None:
     file, request = app.state / "status.json", app.run / "request"
     page.goto(f"http://127.0.0.1:{app.port}/")
     page.wait_for_selector("#about:has-text('Version 57. Update available')")
     page.locator("#about").scroll_into_view_if_needed()
     shot("phone-footer")
+    password_shots(page, shot)
+    app.call("/api/login", {"password": PASSWORD})  # that logged everyone else out
     file.write_text(json.dumps(status | {"newer": []}))
     page.route("**/api/updates", lambda route: (file.write_text(json.dumps(status)), route.continue_())
                if route.request.method == "POST" else route.continue_())
@@ -817,7 +876,7 @@ def shots(app: App, folder: Path, status: dict) -> None:
                                     has_touch=True, is_mobile=True)
         page = phone.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
-        page.on("console", lambda m: m.type == "error" and not re.search("401|502|ERR_FAILED", m.text)
+        page.on("console", lambda m: m.type == "error" and not re.search("40[01]|502|ERR_FAILED", m.text)
                 and "CONNECTION_REFUSED" not in m.text and errors.append(m.text))
 
         def shot(name: str) -> None:

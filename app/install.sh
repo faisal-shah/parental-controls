@@ -30,13 +30,14 @@ if ! uci -q get modes.main.password >/dev/null; then
 	printf "AdGuard's user name: "
 	IFS= read -r user
 	ask adguard "AdGuard's password"
-	ask password "A password for the app, at least 8 characters"
+	ask password "A password for the app, at least 6 characters"
 	(umask 077 && : >>/etc/config/modes)
 	uci set modes.main=modes
 	uci set modes.main.adguard_user="$user"
 	uci set modes.main.adguard_password="$adguard"
 	uci set modes.main.password="$password"
 	uci commit modes
+	new_password=1
 fi
 chmod 600 /etc/config/modes
 
@@ -59,6 +60,7 @@ updater=$(mktemp)
 trap 'rm -f "$updater"' EXIT
 wget -qO "$updater" "$source/app/updater.py" || fail "GitHub did not give the updater. Is the internet working?"
 python3 -B "$updater" newest
+[ -z "$new_password" ] || /etc/init.d/modes password >/dev/null # not one from an earlier installation
 /etc/init.d/modes-update start # from now on it waits for the app's requests
 . /lib/functions/network.sh
 network_get_ipaddr address "$(uci -q get modes.main.network || echo lan)"

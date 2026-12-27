@@ -349,6 +349,35 @@ function deviceSheet(device) {
     () => act("devices/remove", {mac: device.mac}, closeSheet));
 }
 
+function passwordSheet() {
+  const field = (id, label, use) => `<div class="field"><label for="${id}">${label}</label>
+    <input id="${id}" type="password" autocomplete="${use}" required></div>`;
+  sheet("Change password", `<form id="passwords" class="actions" novalidate>
+    ${field("old-password", "Password now", "current-password")}
+    ${field("new-password", "New password, at least 6 characters", "new-password")}
+    ${field("same-password", "New password again", "new-password")}
+    <p class="error" id="password-error" role="alert"></p>
+    <button class="main">Change password</button>
+    <p class="soft">Every other phone and browser is then logged out of this app.</p></form>`);
+  $("passwords").onsubmit = async e => {
+    e.preventDefault();
+    const [password, wanted, again] = ["old-password", "new-password", "same-password"].map(id => $(id).value);
+    const say = text => { if ($("password-error")) $("password-error").textContent = text; else toast(text); };
+    say("");
+    if (!password) return say("Type the password you use now");
+    if (wanted.length < 6) return say("The new password needs at least 6 characters");
+    if (wanted !== again) return say("The two new passwords are not the same");
+    try {
+      await api("password", {password, new: wanted});
+      closeSheet();
+      toast("Password changed");
+    } catch (error) {
+      if (error.status === 401) askLogin();
+      else say(error.message);
+    }
+  };
+}
+
 async function pairSheet() {
   if (!await act("pairing/start", {})) return;
   const stop = () => { if (state.pairing) api("pairing/stop", {}).catch(() => {}); };
@@ -393,6 +422,7 @@ document.addEventListener("click", e => {
   else if (b.id === "add-top" || b.id === "add-bottom" || "add" in b.dataset) pairSheet();
   else if (b.id === "explain") explainSheet();
   else if (b.id === "about") updateSheet();
+  else if (b.id === "change-password") passwordSheet();
   else if (b.id === "log-out") api("logout", {}).catch(() => {}).then(askLogin);
 });
 

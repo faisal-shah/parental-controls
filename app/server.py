@@ -84,6 +84,9 @@ class UserError(Exception):
         self.status = status
 
 
+PASSWORD_LENGTH = 6  # at least
+
+
 class Refused(UserError):
     """AdGuard is there, but does not accept this one thing."""
 
@@ -110,8 +113,8 @@ class Config:
         missing = [name for name in needed if not env.get(name)]
         if missing:
             raise SystemExit(f"these settings are missing: {', '.join(missing)}. Look at /etc/config/modes")
-        if len(env["MODES_PASSWORD"]) < 8:
-            raise SystemExit("the app's password in /etc/config/modes needs at least 8 characters")
+        if len(env["MODES_PASSWORD"]) < PASSWORD_LENGTH:
+            raise SystemExit(f"the app's password in /etc/config/modes needs at least {PASSWORD_LENGTH} characters")
         try:
             return cls(
                 env["ADGUARD_URL"].rstrip("/"), env["ADGUARD_USER"], env["ADGUARD_PASSWORD"],
@@ -248,7 +251,7 @@ class Modes:
         self.failed_logins: dict[str, list[float]] = {}
         self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
                       "schedule": [], "managed": [], "tags": {}, "rules": [], "sessions": {},
-                      "note": None}
+                      "password": None, "note": None}
         self.stored = copy.deepcopy(self.state)  # what the file holds
         if config.state_file.exists():
             self.state.update(json.loads(config.state_file.read_text()))
@@ -292,6 +295,9 @@ class Modes:
         path = self.config.state_file
         temporary = path.with_suffix(".new")
         with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            if os.geteuid() == 0:  # `service modes password`; the app must still be able to read it
+                owner = path.parent.stat()
+                os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
             json.dump(state, f, indent=1)
             f.flush()
             os.fsync(f.fileno())
@@ -854,18 +860,26 @@ class Modes:
 
     # Logging in
 
-    def log_in(self, ip: str, password: object) -> str:
+    @property
+    def password(self) -> str:
+        """The one chosen in the app, or else the one in /etc/config/modes."""
+        return self.state["password"] or self.config.password
+
+    def check_password(self, ip: str, password: object, wrong: UserError) -> None:
         now = time.time()
         with self.lock:
             recent = [t for t in self.failed_logins.get(ip, []) if t > now - 300]
             if len(recent) >= 8:
                 raise UserError("Too many tries. Wait five minutes.", HTTPStatus.TOO_MANY_REQUESTS)
             self.failed_logins[ip] = [*recent, now]
-        if not hmac.compare_digest(str(password).encode(), self.config.password.encode()):
-            raise UserError("That password is not right", HTTPStatus.UNAUTHORIZED)
-        token = secrets.token_urlsafe(32)
-        with self.lock:
+            if not hmac.compare_digest(str(password).encode(), self.password.encode()):
+                raise wrong
             self.failed_logins.pop(ip, None)
+
+    def log_in(self, ip: str, password: object) -> str:
+        now, token = time.time(), secrets.token_urlsafe(32)
+        with self.lock:
+            self.check_password(ip, password, UserError("That password is not right", HTTPStatus.UNAUTHORIZED))
             sessions = self.state["sessions"]
             for key in [k for k, ends in sessions.items() if ends < now]:
                 del sessions[key]
@@ -874,12 +888,34 @@ class Modes:
                 self.save()
         return token
 
+    def change_password(self, ip: str, data: dict) -> str:
+        """Log every device out except this one, which gets a new session."""
+        new, token = data.get("new"), secrets.token_urlsafe(32)
+        with self.lock:
+            self.check_password(ip, data.get("password"), UserError("The password you use now is not that one"))
+            if not isinstance(new, str) or len(new) < PASSWORD_LENGTH:
+                raise UserError(f"The new password needs at least {PASSWORD_LENGTH} characters")
+            before = self.state["password"], self.state["sessions"]
+            self.state["password"] = new
+            self.state["sessions"] = {self.session(token): int(time.time() + SESSION_SECONDS)}
+            try:
+                self.save()
+            except OSError as exc:
+                self.state["password"], self.state["sessions"] = before
+                raise UserError(f"The password is as before: the router could not save it ({exc.strerror})", HTTPStatus.INTERNAL_SERVER_ERROR) from exc
+        return token
+
+    def forget_password(self) -> None:
+        """Back to the one in /etc/config/modes."""
+        self.state["password"] = None
+        self.save()
+
     def logged_in(self, token: str) -> bool:
         return self.state["sessions"].get(self.session(token), 0) > time.time()
 
     def session(self, token: str) -> str:
         """What is kept of a session. With another password, none is valid."""
-        return hmac.new(self.config.password.encode(), token.encode(), "sha256").hexdigest()
+        return hmac.new(self.password.encode(), token.encode(), "sha256").hexdigest()
 
     def log_out(self, token: str) -> None:
         with self.lock:
@@ -1050,6 +1086,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.modes.logged_in(self.token):
             raise UserError("Log in first", HTTPStatus.UNAUTHORIZED)
 
+    def reply_logged_in(self, token: str) -> None:
+        self.reply({"ok": True}, cookie=f"modes={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECONDS}")
+
     def post(self) -> None:
         modes, ip = self.modes, self.client_address[0]
         # A page on another site cannot send this type without asking first.
@@ -1059,13 +1098,13 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             raise UserError("send a JSON object")
         if self.path == "/api/login":
-            token = modes.log_in(ip, data.get("password"))
-            return self.reply({"ok": True}, cookie=f"modes={token}; Path=/; HttpOnly; "
-                              f"SameSite=Strict; Max-Age={SESSION_SECONDS}")
+            return self.reply_logged_in(modes.log_in(ip, data.get("password")))
         if self.path == "/api/claim":
             modes.claim(ip, data.get("code"))
             return self.reply({"ok": True})
         self.need_login()
+        if self.path == "/api/password":
+            return self.reply_logged_in(modes.change_password(ip, data))
         actions = {
             "/api/modes": lambda: modes.set_modes(data.get("changes")),
             "/api/schedule": lambda: modes.set_schedule(data),
@@ -1151,7 +1190,7 @@ def main() -> int:
         return check(Path(os.environ.get("PROFILES") or profiles.FILE))
     if sys.argv[1:] == ["check-settings"]:  # for updater.py, before it touches the version that runs
         return check(Config.from_env().profiles_file)
-    if sys.argv[1:] not in ([], ["remove"]):
+    if sys.argv[1:] not in ([], ["remove"], ["forget-password"]):
         print(__doc__, file=sys.stderr)
         return 2
     config = Config.from_env()
@@ -1160,6 +1199,9 @@ def main() -> int:
     except profiles.ProfileError as exc:
         raise SystemExit(str(exc)) from exc
     modes = Handler.modes = Modes(config, AdGuard(config), catalog)
+    if sys.argv[1:] == ["forget-password"]:
+        modes.forget_password()
+        return 0
     if sys.argv[1:]:
         try:
             modes.leave_adguard()

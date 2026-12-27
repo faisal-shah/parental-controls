@@ -30,7 +30,7 @@ on the router, as the [main README](../README.md#2-the-app) says. Settings are i
 | Option | |
 |---|---|
 | `adguard_user`, `adguard_password` | AdGuard's login |
-| `password` | The app's, at least 8 characters |
+| `password` | The app's first password, at least 6 characters. One chosen in the app, with *Change password*, takes its place |
 | `adguard_url` | `http://127.0.0.1:3000` if left out |
 | `port` | 8080 |
 | `network` | `lan`: the OpenWrt network whose devices are filtered |
@@ -42,6 +42,7 @@ on the router, as the [main README](../README.md#2-the-app) says. Settings are i
 | Change a setting | `uci set modes.main.port=8081; uci commit modes; service modes restart` |
 | Look at the settings and profiles for mistakes | `service modes check` |
 | Update without the page | The installation, again |
+| Get in again after forgetting the password | `service modes password`: the one in `/etc/config/modes` is valid again. `uci get modes.main.password` shows it |
 | Take the app out | `service modes remove`. Every device follows AdGuard's own settings, as before the app. The devices are kept, and the installation brings them back; to forget them too, delete `/opt/modes` and `/etc/config/modes` |
 
 ## When something is wrong
@@ -160,8 +161,9 @@ minute.
   `updater.py`, which takes nothing but a version from its own list.
 - One password. Eight wrong tries from an address lock
   it out for five minutes. A login lasts 180 days on a device.
-- `/etc/config/modes` holds that password and AdGuard's administrator password. Only
-  root can read it.
+- `/etc/config/modes` holds the app's first password and AdGuard's administrator password.
+  Only root can read it. A password chosen in the app is in the state file, which root and the
+  app can read. Changing it logs out every other device.
 - The setup page is open to every device. It only takes the code and
   shows the device its own profile.
 
