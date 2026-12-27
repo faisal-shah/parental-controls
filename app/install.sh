@@ -7,7 +7,7 @@
 #
 # The first time it asks for AdGuard's login and a password for the app, and keeps
 # them in /etc/config/modes. It can be run again at any time.
-set -eu
+set -e
 
 fail() {
 	echo "$*" >&2
@@ -26,12 +26,12 @@ source=https://raw.githubusercontent.com/$(uci -q get modes.main.repository || e
 echo "Installing Python."
 apk add --quiet python3-light python3-email python3-urllib
 
-if ! uci -q get modes.main >/dev/null; then
+if ! uci -q get modes.main.password >/dev/null; then
 	printf "AdGuard's user name: "
 	IFS= read -r user
 	ask adguard "AdGuard's password"
 	ask password "A password for the app, at least 8 characters"
-	(umask 077 && : >/etc/config/modes)
+	(umask 077 && : >>/etc/config/modes)
 	uci set modes.main=modes
 	uci set modes.main.adguard_user="$user"
 	uci set modes.main.adguard_password="$adguard"

@@ -53,7 +53,7 @@ What only a real router can show: the services, the installation, and that each 
 reaches AdGuard with its own address. Push a branch, and on the router:
 
 ```sh
-uci set modes.main.branch=NAME; uci commit modes
+touch /etc/config/modes; uci set modes.main=modes; uci set modes.main.branch=NAME; uci commit modes
 sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/NAME/app/install.sh)"
 ```
 
