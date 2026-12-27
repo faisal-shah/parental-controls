@@ -45,7 +45,7 @@ class Fake(updater.Router):
     """GitHub, and what the router runs. A version's number is what is wrong with it."""
     commits, cut_at, done = 6, None, 0
     broken: dict[int, str] = {}  # noqa: RUF012  number -> "settings", "start", "later" or "updater"
-    offline = False
+    offline, waits = False, True
 
     def __init__(self) -> None:
         self.runs: int | None = None
@@ -64,6 +64,8 @@ class Fake(updater.Router):
         return int((folder / "app/number").read_text())
 
     def fetch(self, url: str, to: Path) -> None:
+        if updater.STATUS.exists():
+            Fake.waits = Fake.waits and (updater.REQUEST.exists() or bool(json.loads(updater.STATUS.read_text())["doing"]))
         if self.offline:
             raise updater.UpdateError("GitHub did not answer")
         if "/tarball/" in url:
@@ -133,7 +135,7 @@ def fresh(at: int) -> Fake:
     Fake.broken, Fake.cut_at, Fake.commits, Fake.offline = {}, None, at, False
     router = Fake()
     updater.Updater(router).newest()
-    Fake.commits, Fake.done = 6, 0
+    Fake.commits, Fake.done, Fake.waits = 6, 0, True
     return router
 
 
@@ -167,6 +169,7 @@ def simple() -> None:
     for wrong in ({"do": "to", "hash": "../../etc"}, {"do": "auto", "on": True}, ["x"]):
         now = ask(router, wrong)
         check(f"refused: {wrong}", not now["result"]["ok"] and router.runs == 6, now)
+    check("at every download the page is told that something is under way", Fake.waits)
     Fake.commits = 240
     now = ask(router, {"do": "check"})
     check("a long history is counted right", (len(now["newer"]), now["newer"][0]["number"]) == (234, 240), len(now["newer"]))

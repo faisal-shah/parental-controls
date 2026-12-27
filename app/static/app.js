@@ -638,7 +638,7 @@ async function updateSheet() {
     const top = $("sheet").scrollTop, {installed, newer, earlier, doing, result, busy} = now;
     const newest = newer[0];
     sheet("About this app", `<div class="now"><b>Version ${installed.number}</b><span>${day(installed.at)}, ${commit(installed)}</span><span class="soft">${esc(installed.says)}</span></div>
-      ${busy ? `<p class="wait">${doing ? `Installing version ${doing.number}. The app restarts, so this page may pause` : "Looking for newer versions"}</p>`
+      ${busy ? `<p class="wait">${doing?.number ? `Installing version ${doing.number}. The app restarts, so this page may pause` : "Looking for newer versions"}</p>`
         : result ? `<div class="said ${result.ok ? "" : "bad"}"><p>${esc(result.text)}</p>${result.log ? `<details><summary>What it said</summary><pre>${esc(result.log)}</pre></details>` : ""}</div>` : ""}
       ${now.problem ? `<div class="said bad"><p>${esc(now.problem)}</p></div>` : ""}
       ${newest ? `<h3>${plural(newer.length, "newer version")}</h3><ul class="rows">${newer.slice(0, 10).map(c => row(c)).join("")}</ul>

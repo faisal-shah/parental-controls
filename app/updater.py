@@ -333,7 +333,10 @@ class Updater:
         if UNFINISHED.exists():
             self.undo_unfinished()
         self.finish()
-        while (request := take_request()) is not None:  # one may come during another
+        while os.path.lexists(REQUEST):  # one may come during another
+            self.status["doing"] = {"number": None, "since": int(time.time())}  # before the request goes, so that the page keeps waiting
+            self.save()
+            request = take_request()
             try:
                 self.carry_out(request)
             except (UpdateError, OSError) as exc:
@@ -360,13 +363,11 @@ class Updater:
         self.look()
 
 
-def take_request() -> dict | None:
+def take_request() -> dict:
     """The app's request, removed. The app may write anything here: follow no link,
     read little, and let carry_out() accept only what it knows."""
     try:
         handle = os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return None
     except OSError:
         clear_request()
         return {}
@@ -387,7 +388,7 @@ def clear_request() -> None:
     if REQUEST.is_dir() and not REQUEST.is_symlink():
         shutil.rmtree(REQUEST)
     else:
-        REQUEST.unlink()
+        REQUEST.unlink(missing_ok=True)
 
 
 def main() -> int:
