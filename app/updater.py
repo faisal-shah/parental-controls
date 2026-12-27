@@ -133,7 +133,7 @@ class Router:
         return True
 
     def log(self) -> str:
-        return "\n".join(line.partition("]: ")[2] for line in self.run("logread", "-e", r"modes\[").splitlines()[-12:])
+        return "\n".join(line.partition("]: ")[2] for line in self.run("logread", "-e", r"python3\[").splitlines()[-12:])
 
     def wait(self, seconds: float) -> None:
         time.sleep(seconds)
@@ -268,8 +268,8 @@ class Updater:
                 if not process or self.router.process() != process:
                     return f"It does not keep running.\n{self.router.log()}"
             self.router.run("python3", "-B", str(folder / "app/updater.py"), "ready")
-        except (UpdateError, OSError) as exc:
-            return str(exc)
+        except Exception as exc:  # noqa: BLE001  whatever it is, the version before must run again
+            return repr(exc) if not isinstance(exc, UpdateError) else str(exc)
         return ""
 
     def undo(self, note: dict, why: str, log: str = "") -> None:

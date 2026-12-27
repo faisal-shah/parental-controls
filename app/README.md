@@ -50,7 +50,7 @@ on the router, as the [main README](../README.md#2-the-app) says. Settings are i
 | A site or device does not work | Put the device on another profile. If that does not help, it is not this app |
 | The page shows a yellow message | It says what is wrong and what to do |
 | A new version misbehaves | *Version* at the foot of the page, *Go back* |
-| The page does not open | Devices keep their last profiles. On the router's page, System > Startup, restart `modes`; `logread -e modes` says why it stopped |
+| The page does not open | Devices keep their last profiles. On the router's page, System > Startup, restart `modes`; `logread -e python3` says why it stopped |
 
 ## Versions and updates
 
@@ -86,7 +86,7 @@ sequenceDiagram
 - Whoever can push to that branch can write code that runs as root on this router
   once it is installed. Protect that account, or follow a fork: `repository`.
 
-`logread -e modes-update` has the updater's log.
+`logread -e python3` has the updater's log too.
 
 ## What it does in AdGuard
 

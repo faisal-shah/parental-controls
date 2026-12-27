@@ -24,7 +24,7 @@ command -v apk >/dev/null || fail "This needs OpenWrt 25.12 or later."
 source=https://raw.githubusercontent.com/$(uci -q get modes.main.repository || echo faisal-shah/parental-controls)/$(uci -q get modes.main.branch || echo main)
 
 echo "Installing Python."
-apk add --quiet python3-light python3-email python3-urllib
+apk add --quiet python3-light python3-codecs python3-email python3-urllib
 
 if ! uci -q get modes.main.password >/dev/null; then
 	printf "AdGuard's user name: "
@@ -42,7 +42,7 @@ chmod 600 /etc/config/modes
 
 # The app has no rights of its own. It may only tell the updater that it left a request.
 . /lib/functions.sh
-group_exists modes || group_add_next modes
+group_exists modes || group_add_next modes >/dev/null
 user_exists modes || user_add modes "" "$(sed -n 's/^modes:[^:]*:\([0-9]*\):.*/\1/p' /etc/group)"
 mkdir -p /opt/modes/state
 chown modes:modes /opt/modes/state

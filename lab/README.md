@@ -62,7 +62,7 @@ Then look at each of these, and set the branch back at the end:
 | | |
 |---|---|
 | `service modes check` | names the profiles |
-| `logread -e modes` | no errors |
+| `logread -e python3` | no errors |
 | The app, *Version* | lists what is newer; installs it; goes back |
 | A version whose `server.py` ends at once | is not kept: the one before runs again |
 | `reboot` | the app, AdGuard and the names come back by themselves |
