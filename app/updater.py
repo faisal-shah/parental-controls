@@ -268,7 +268,7 @@ class Updater:
                 if not process or self.router.process() != process:
                     return f"It does not keep running.\n{self.router.log()}"
             self.router.run("python3", "-B", str(folder / "app/updater.py"), "ready")
-        except Exception as exc:  # noqa: BLE001  whatever it is, the version before must run again
+        except Exception as exc:  # whatever it is, the version before must run again
             return repr(exc) if not isinstance(exc, UpdateError) else str(exc)
         return ""
 

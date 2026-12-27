@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 import profiles
 import updater
@@ -1090,6 +1091,12 @@ class Server(ThreadingHTTPServer):
         self.open: dict[socket.socket, tuple[str, float]] = {}
         self.guard = threading.Lock()
         super().__init__(("0.0.0.0", config.port), Handler)
+
+    def server_bind(self) -> None:
+        """As HTTPServer does, but without looking up a name for this machine: that
+        takes long while there is no internet."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = "modes", self.server_address[1]
 
     def verify_request(self, request: socket.socket, client_address: tuple) -> bool:
         ip = client_address[0]
