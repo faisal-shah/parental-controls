@@ -193,9 +193,9 @@ class Updater:
         now = CURRENT.resolve() if CURRENT.exists() else None
         here = {folder: json.loads((folder / ABOUT).read_text()) for folder in VERSIONS.iterdir() if (folder / ABOUT).exists()}
         self.status["installed"] = here.pop(now, None)
-        self.status["earlier"] = sorted(here.values(), key=lambda c: c["number"], reverse=True)
-        if number := (self.status["installed"] or {}).get("number"):
-            self.status["newer"] = [c for c in self.status["newer"] if c["number"] > number]
+        number = (self.status["installed"] or {}).get("number", 0)
+        self.status["earlier"] = sorted((c for c in here.values() if c["number"] < number), key=lambda c: c["number"], reverse=True)
+        self.status["newer"] = [c for c in self.status["newer"] if c["number"] > number]
 
     def unpack(self, commit: dict) -> Path:
         folder = VERSIONS / commit["hash"]
@@ -231,6 +231,7 @@ class Updater:
             self.router.accepts(folder)
         except UpdateError as exc:
             self.result(False, f"Version {target['number']} was not installed. {'The app goes on as before.' if now else ''}", str(exc))
+            self.tidy(without=folder)
             return
         STATE_BEFORE.unlink(missing_ok=True)
         if (state := read_state()) is not None:
@@ -290,15 +291,19 @@ class Updater:
             CURRENT.unlink(missing_ok=True)
         UNFINISHED.unlink()
         self.result(False, why, log)
+        self.tidy(without=VERSIONS / note["target"]["hash"])
 
     def undo_unfinished(self) -> None:
         note = json.loads(UNFINISHED.read_text())
         self.undo(note, f"The update to version {note['target']['number']} was interrupted.")
 
-    def tidy(self) -> None:
+    def tidy(self, without: Path | None = None) -> None:
+        """Keep the last few versions that ran, and not `without`, which does not."""
         folders = sorted((f for f in VERSIONS.iterdir() if f != CURRENT.resolve()), key=lambda f: f.stat().st_mtime, reverse=True)
-        for folder in folders[KEEP - 1:]:
-            shutil.rmtree(folder)
+        kept = [f for f in folders if f != without][:KEEP - 1]
+        for folder in folders:
+            if folder not in kept:
+                shutil.rmtree(folder)
 
     def result(self, ok: bool, text: str, log: str = "") -> None:
         self.status["result"] = {"ok": ok, "text": text.strip(), "log": log, "at": int(time.time())}

@@ -186,6 +186,7 @@ def bad_versions() -> None:
         now = ask(router, to(6))
         check(f"{what}: the one before runs again", (router.runs, now["installed"]["number"], now["result"]["ok"]) == (5, 5, False), now)
         check("  with its devices, and the reason", updater.STATE.read_text() == '{"devices": 2}' and now["result"]["log"], now["result"])
+        check("  and it is not offered to go back to", not now["earlier"] and [c["number"] for c in now["newer"]] == [6], now)
         check("  untouched if the settings do not fit", what != "settings" or router.boots == boots, router.boots)
     router = fresh(5)
     Fake.broken = {5: "start", 6: "start"}
