@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["bcrypt", "dnspython", "playwright"]
+# dependencies = ["bcrypt", "dnspython", "opencv-python-headless", "playwright"]
 # ///
 """Test the Modes app against a private AdGuard Home, on loopback only.
 
@@ -801,6 +801,7 @@ def other_shots(app: App, folder: Path) -> None:
 
 
 def shots(app: App, folder: Path, status: dict) -> None:
+    import cv2
     from playwright.sync_api import sync_playwright
 
     from harness import CHROME_DIR
@@ -836,6 +837,13 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.wait_for_selector(".code")
         shot("phone-code")
         code = re.sub(r"\D", "", page.inner_text(".code"))
+        read = cv2.QRCodeDetector().detectAndDecode(cv2.imread(str(folder / "phone-code.png")))[0]
+        check("the QR code has the page's address and the code", read == f"http://127.0.1.1:{app.port}/setup#{code}", read)
+        other = phone.new_page()
+        other.goto(read.replace("127.0.1.1", "127.0.0.1"))
+        other.wait_for_selector(".error:has-text('connected to the router')")  # this browser is not on the network
+        check("which sends it by itself, once", other.input_value("#code") == code and "#" not in other.url, other.url)
+        other.close()
         app.call("/api/claim", {"code": code}, IPAD[1])
         page.wait_for_selector("#device", timeout=20000)
         page.fill("#device-name", "Blue iPad")

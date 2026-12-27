@@ -185,6 +185,7 @@ dialog[open]{animation:up .22s cubic-bezier(.2,.8,.3,1)}
 .two>.field{flex:1}
 .code{display:flex;justify-content:center;gap:6px;font-size:clamp(38px,13vw,58px);font-weight:900;font-variant-numeric:tabular-nums;line-height:1;background:var(--yellow);color:#2b2108;border-radius:22px;padding:24px 8px}
 .code span:nth-child(3){margin-right:.35em}
+.qr{display:block;width:min(100%,264px);margin:4px auto;border-radius:22px}
 .site{font-size:21px;font-weight:900;overflow-wrap:anywhere}
 .wait{display:flex;align-items:center;gap:12px}
 .wait::before{content:"";width:22px;height:22px;flex:none;border-radius:50%;border:3px solid var(--line);border-top-color:var(--ink);animation:turn 1s linear infinite}

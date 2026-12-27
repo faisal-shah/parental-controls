@@ -14,6 +14,7 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `static/index.html`, `app.js` | The parent's page |
 | `static/setup.html`, `setup.js` | The page a child's device opens |
 | `static/profile.js`, `app.css`, `pictures/` | How a profile looks, for both |
+| `static/qr.js` | The QR code to add a device |
 | `install.sh`, `modes.init` | Installing, and the service |
 | `updater.py`, `modes-update.init` | Updating and going back, from the page |
 
@@ -114,8 +115,8 @@ that moment where the profile follows them.
 A device is its MAC address. Every second the app reads the router's DHCP leases and
 its table of neighbours, and when an address changes it tells AdGuard.
 
-To add a device, tap *Add a device* and type the code on it, at the address shown; or
-tap *Set up* beside it in the list of devices on the network. A device with a new MAC
+To add a device, tap *Add a device* and scan the QR code with it, or type the code at
+the address shown; or tap *Set up* beside it in the list of devices on the network. A device with a new MAC
 address, or an IP address that two devices claim, counts as not set up. A device that
 is away keeps its address, unless another device gets it.
 

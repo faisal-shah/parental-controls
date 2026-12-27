@@ -115,6 +115,7 @@ class Router:
             self.run(str(service), "enable")
 
     def restart(self) -> None:
+        self.earlier = len(self.log_lines())
         self.run("/etc/init.d/modes", "restart")
 
     def stop(self) -> None:
@@ -132,8 +133,12 @@ class Router:
             return False
         return True
 
+    def log_lines(self) -> list[str]:
+        return [line.partition("]: ")[2] for line in self.run("logread", "-e", r"python3\[").splitlines()]
+
     def log(self) -> str:
-        return "\n".join(line.partition("]: ")[2] for line in self.run("logread", "-e", r"python3\[").splitlines()[-12:])
+        """What the app has said since its last restart."""
+        return "\n".join(self.log_lines()[self.earlier:][-12:])
 
     def wait(self, seconds: float) -> None:
         time.sleep(seconds)

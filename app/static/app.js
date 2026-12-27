@@ -364,7 +364,9 @@ async function pairSheet() {
     }
     if (now === "over") return sheet("The code has run out", '<button class="main" id="again">Get a new code</button>',
       {update, closed: stop}), $("again").onclick = () => pairSheet();
-    sheet("Add a device", `<p>On the device, connected to this router's Wi-Fi, open</p>
+    sheet("Add a device", `<p>Connect the device to this router's Wi-Fi and point its camera at this:</p>
+        ${qr(`${state.setup_url}#${p.code}`)}
+        <p>No camera? Open this address on it</p>
         <p class="site">${esc(state.setup_url)}</p><p>and type this code:</p>
         <div class="code" aria-label="${p.code.split("").join(" ")}">${p.code.split("").map(d => `<span>${d}</span>`).join("")}</div>
         <p class="wait soft">Waiting for the device</p>`, {update, closed: stop});

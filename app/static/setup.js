@@ -52,5 +52,15 @@ async function look() {
     // keep what is shown; the next look may work
   }
 }
-look();
+
+// The QR code on the parent's phone has the code in it, after a #.
+async function start() {
+  await look();
+  const code = /^#(\d{6})$/.exec(location.hash)?.[1], form = page.querySelector("form");
+  history.replaceState(null, "", location.pathname);  // so that opening the page again later does not send an old code
+  if (!code || !form) return;
+  page.querySelector("input").value = code;
+  form.requestSubmit();
+}
+start();
 setInterval(look, 4000);
