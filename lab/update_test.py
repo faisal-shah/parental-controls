@@ -234,7 +234,7 @@ def power_cuts() -> None:
 def main() -> int:
     with tempfile.TemporaryDirectory() as folder:
         for name in ("HOME", "STATUS", "UNFINISHED", "VERSIONS", "CURRENT", "STATE", "STATE_BEFORE"):
-            setattr(updater, name, Path(folder, "modes", getattr(updater, name).relative_to("/opt/modes")))
+            setattr(updater, name, Path(folder, "home", getattr(updater, name).relative_to("/opt/adguard-profiles")))
         updater.REQUEST = Path(folder, "request")
         updater.HOME.mkdir()
         updater.print = lambda *args, **more: None

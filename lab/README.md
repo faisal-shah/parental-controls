@@ -53,7 +53,7 @@ What only a real router can show: the services, the installation, and that each 
 reaches AdGuard with its own address. Push a branch, and on the router:
 
 ```sh
-touch /etc/config/modes; uci set modes.main=modes; uci set modes.main.branch=NAME; uci commit modes
+touch /etc/config/adguard-profiles; uci set adguard-profiles.main=settings; uci set adguard-profiles.main.branch=NAME; uci commit adguard-profiles
 sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/NAME/app/install.sh)"
 ```
 
@@ -61,14 +61,14 @@ Then look at each of these, and set the branch back at the end:
 
 | | |
 |---|---|
-| `service modes check` | names the profiles |
+| `service adguard-profiles check` | names the profiles |
 | `logread -e python3` | no errors |
 | The app, *Version* | lists what is newer; installs it; goes back |
 | A version whose `server.py` ends at once | is not kept: the one before runs again |
 | `reboot` | the app, AdGuard and the names come back by themselves, and `date` is right within a minute |
 | AdGuard's query log | shows each device's own address |
 | A device on another profile | opens and blocks what the profile says, also with 8.8.8.8 as its DNS server |
-| `service modes remove`, then the installation | AdGuard is as before the app; then the devices are back |
+| `service adguard-profiles remove`, then the installation | AdGuard is as before the app; then the devices are back |
 
 ## Sites that need a login
 

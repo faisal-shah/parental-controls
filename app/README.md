@@ -1,4 +1,4 @@
-# Modes
+# AdGuard Profiles
 
 A web page that puts each device on a profile. It tells AdGuard Home, which does
 the filtering. It runs on the router, on Python 3.13 and nothing
@@ -15,8 +15,8 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `static/setup.html`, `setup.js` | The page a child's device opens |
 | `static/profile.js`, `app.css`, `pictures/` | How a profile looks, for both |
 | `static/qr.js` | The QR code to add a device |
-| `install.sh`, `modes.init` | Installing, and the service |
-| `updater.py`, `modes-update.init` | Updating and going back, from the page |
+| `install.sh`, `adguard-profiles.init` | Installing, and the service |
+| `updater.py`, `adguard-profiles-update.init` | Updating and going back, from the page |
 
 ## Install
 
@@ -25,7 +25,7 @@ sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-contro
 ```
 
 on the router, as the [main README](../README.md#2-the-app) says. Settings are in
-`/etc/config/modes`:
+`/etc/config/adguard-profiles`:
 
 | Option | |
 |---|---|
@@ -34,16 +34,16 @@ on the router, as the [main README](../README.md#2-the-app) says. Settings are i
 | `adguard_url` | `http://127.0.0.1:3000` if left out |
 | `port` | 8080 |
 | `network` | `lan`: the OpenWrt network whose devices are filtered |
-| `profiles` | Your own `profiles.json`, for example `/opt/modes/profiles.json`; the version's own if left out |
+| `profiles` | Your own `profiles.json`, for example `/opt/adguard-profiles/profiles.json`; the version's own if left out |
 | `repository`, `branch` | Where updates come from: `faisal-shah/parental-controls` and `main` |
 
 | To | Run |
 |---|---|
-| Change a setting | `uci set modes.main.port=8081; uci commit modes; service modes restart` |
-| Look at the settings and profiles for mistakes | `service modes check` |
+| Change a setting | `uci set adguard-profiles.main.port=8081; uci commit adguard-profiles; service adguard-profiles restart` |
+| Look at the settings and profiles for mistakes | `service adguard-profiles check` |
 | Update without the page | The installation, again |
-| Get in again after forgetting the password | `service modes password`: the one in `/etc/config/modes` is valid again. `uci get modes.main.password` shows it |
-| Take the app out | `service modes remove`. Every device follows AdGuard's own settings, as before the app. The devices are kept, and the installation brings them back; to forget them too, delete `/opt/modes` and `/etc/config/modes` |
+| Get in again after forgetting the password | `service adguard-profiles password`: the one in `/etc/config/adguard-profiles` is valid again. `uci get adguard-profiles.main.password` shows it |
+| Take the app out | `service adguard-profiles remove`. Every device follows AdGuard's own settings, as before the app. The devices are kept, and the installation brings them back; to forget them too, delete `/opt/adguard-profiles` and `/etc/config/adguard-profiles` |
 
 ## When something is wrong
 
@@ -81,7 +81,7 @@ sequenceDiagram
     U-->>P: what happened, through the status file
 ```
 
-- **Each version has its own folder** in `/opt/modes/versions/`. An update cut short
+- **Each version has its own folder** in `/opt/adguard-profiles/versions/`. An update cut short
   by a power failure is undone when the router starts.
 - **Going back** also brings back that version's `profiles.json`. Devices and
   schedules stay.
@@ -155,13 +155,13 @@ minute.
 
 ## State and security
 
-- State is one file, `/opt/modes/state/modes.json`, written only when something changes.
+- State is one file, `/opt/adguard-profiles/state/state.json`, written only when something changes.
 - The page is plain HTTP, for a home network. Do not expose it to the internet.
 - The app runs as a user without rights. It cannot update itself, only ask
   `updater.py`, which takes nothing but a version from its own list.
 - One password. Eight wrong tries from an address lock
   it out for five minutes. A login lasts 180 days on a device.
-- `/etc/config/modes` holds the app's first password and AdGuard's administrator password.
+- `/etc/config/adguard-profiles` holds the app's first password and AdGuard's administrator password.
   Only root can read it. A password chosen in the app is in the state file, which root and the
   app can read. Changing it logs out every other device.
 - The setup page is open to every device. It only takes the code and

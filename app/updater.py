@@ -2,7 +2,7 @@
 """Install, update and go back: the app's versions on the router.
 
 Runs as root, apart from the app. The app has no rights to change itself: it
-leaves a request, and modes-update.init starts this program for it. It never looks
+leaves a request, and adguard-profiles-update.init starts this program for it. It never looks
 for a version, or installs one, unless a person asked for that on the app's page.
 What is found and done is in the status file, for the app.
 
@@ -36,19 +36,19 @@ import urllib.request
 from datetime import datetime
 from pathlib import Path
 
-HOME = Path("/opt/modes")
+HOME = Path("/opt/adguard-profiles")
 STATUS = HOME / "status.json"
 UNFINISHED = HOME / "unfinished"
 VERSIONS = HOME / "versions"
 CURRENT = HOME / "current"
-STATE = HOME / "state/modes.json"
-STATE_BEFORE = HOME / "modes.json"
-REQUEST = Path("/var/run/modes/request")
-LOCK = Path("/var/lock/modes-update")
+STATE = HOME / "state/state.json"
+STATE_BEFORE = HOME / "state.json"
+REQUEST = Path("/var/run/adguard-profiles/request")
+LOCK = Path("/var/lock/adguard-profiles-update")
 REPOSITORY, BRANCH = "faisal-shah/parental-controls", "main"
 ABOUT = "version.json"  # in a version's folder: its hash, number, time and subject
 PARTS = ("app", "sites", "profiles.json")  # what the app needs of the repository
-SERVICES = ("modes", "modes-update")
+SERVICES = ("adguard-profiles", "adguard-profiles-update")
 KEEP = 5  # versions, with the one that runs
 PAGE = 100  # commits that GitHub lists at once
 
@@ -92,7 +92,7 @@ class Router:
 
     def setting(self, name: str, default: str) -> str:
         try:
-            return self.run("uci", "-q", "get", f"modes.main.{name}")
+            return self.run("uci", "-q", "get", f"adguard-profiles.main.{name}")
         except UpdateError:  # not set
             return default
 
@@ -104,7 +104,7 @@ class Router:
 
     def accepts(self, folder: Path) -> None:
         """Look at the settings and profiles as the new version would. Raises with its reason."""
-        self.run("/bin/sh", "/etc/rc.common", str(folder / "app/modes.init"), "check", given={"MODES_VERSION": str(folder)})
+        self.run("/bin/sh", "/etc/rc.common", str(folder / "app/adguard-profiles.init"), "check", given={"APP_VERSION": str(folder)})
 
     def place(self, folder: Path) -> None:
         """Put the version's services where OpenWrt starts them."""
@@ -116,14 +116,14 @@ class Router:
 
     def restart(self) -> None:
         self.earlier = len(self.log_lines())
-        self.run("/etc/init.d/modes", "restart")
+        self.run("/etc/init.d/adguard-profiles", "restart")
 
     def stop(self) -> None:
-        self.run("/etc/init.d/modes", "stop")
+        self.run("/etc/init.d/adguard-profiles", "stop")
 
     def process(self) -> int | None:
         """The app's process, or None while it does not run."""
-        found = json.loads(self.run("ubus", "call", "service", "list", '{"name": "modes"}')).get("modes", {})
+        found = json.loads(self.run("ubus", "call", "service", "list", '{"name": "adguard-profiles"}')).get("adguard-profiles", {})
         return next((i.get("pid") for i in found.get("instances", {}).values() if i["running"]), None)
 
     def answers(self) -> bool:
@@ -362,7 +362,7 @@ class Updater:
         result = self.status["result"]
         print("\n".join(filter(None, (result["log"], result["text"]))))
         if not result["ok"]:
-            raise UpdateError("That did not work. If the settings in /etc/config/modes are wrong, correct them and run this again.")
+            raise UpdateError("That did not work. If the settings in /etc/config/adguard-profiles are wrong, correct them and run this again.")
 
     def ready(self) -> None:
         self.look()

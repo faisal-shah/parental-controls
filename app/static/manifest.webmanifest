@@ -1,6 +1,6 @@
 {
-  "name": "Modes",
-  "short_name": "Modes",
+  "name": "AdGuard Profiles",
+  "short_name": "Profiles",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#17594a",

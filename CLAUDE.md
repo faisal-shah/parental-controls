@@ -10,7 +10,7 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
   in the code. `lab/app_test.py` runs it with a set it has never seen.
 - Nothing is pasted into AdGuard for a profile; the app writes it.
 - AdGuard and the app run on the OpenWrt router. What is particular to a network goes
-  in `/etc/config/modes` there, not in the repo.
+  in `/etc/config/adguard-profiles` there, not in the repo.
 - The block rule is `*$denyallow=...,dnstype=~CNAME,important`, never `@@` exceptions,
   which switch off safe search, service blocks and the ad list.
 - Lab tests must not touch the DNS, proxy, firewall or browsers of the computer
@@ -41,7 +41,7 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - Scripts for the router run in BusyBox: POSIX sh, no bash. `shellcheck app/install.sh app/*.init`.
 - The router's flash memory wears out: write a file only when it has changed.
 - An older version may have to run on newer state (going back): add fields to
-  `modes.json` and the updater's status file, do not rename or remove them.
+  `state.json` and the updater's status file, do not rename or remove them.
 - Every push to the followed branch is a release. Its commit subject is what
   people read in the app.
 - The app uses the standard library only, of the packages that `app/install.sh` installs,

@@ -10,7 +10,7 @@ It is built from parts that each do one job:
 | [AdGuard Home](https://github.com/AdguardTeam/AdGuardHome) | Answers every name lookup, or blocks it. All filtering happens here | Settings below |
 | Cloudflare for Families | The DNS service AdGuard asks. Blocks malware and adult sites again | Settings below |
 | Profiles | Say what a device may open: Study, AdGuard and AdGuard off here, or your own | `profiles.json`, `sites/` |
-| Modes, a small web app | Puts each device on a profile, by hand, by timer or by schedule, and gives AdGuard the rules | `app/` |
+| AdGuard Profiles, a small web app | Puts each device on a profile, by hand, by timer or by schedule, and gives AdGuard the rules | `app/` |
 | OpenWrt router | Runs both, and sends every DNS lookup to AdGuard | Settings below |
 | Browser policies | Close the ways around it inside Chrome and Firefox | `browsers/` |
 | Lab | Tests all of it without touching the real network | `lab/` |
@@ -22,7 +22,7 @@ flowchart LR
     D[Devices] -->|every DNS lookup| A
     P[Parent's phone] -->|web page| M
     subgraph router["OpenWrt router"]
-        M["Modes app<br/>app/"] -->|"API: the profiles' rules, and which device is on which"| A["AdGuard Home"]
+        M["AdGuard Profiles<br/>app/"] -->|"API: the profiles' rules, and which device is on which"| A["AdGuard Home"]
         L["DHCP leases and<br/>neighbour table"] -->|which device has which address| M
         A -->|".lan names"| N[dnsmasq]
     end
@@ -52,8 +52,8 @@ follow it as it is.
 
 | On the router only | Holds |
 |---|---|
-| `/etc/config/modes` | AdGuard's login, the app's password, and optional settings |
-| `/opt/modes/state/` | Your devices, their profiles and schedules. The app writes it |
+| `/etc/config/adguard-profiles` | AdGuard's login, the app's password, and optional settings |
+| `/opt/adguard-profiles/state/` | Your devices, their profiles and schedules. The app writes it |
 | `/etc/adguardhome/`, `/opt/adguardhome/` | AdGuard's settings; its lists, history and statistics |
 
 ## What happens to a lookup
@@ -88,7 +88,7 @@ every device at once.
 
 To change them or write others, see [docs/profiles.md](docs/profiles.md).
 Schedules and timers are described in [app/README.md](app/README.md), the design
-and its alternatives in [docs/modes.md](docs/modes.md).
+and its alternatives in [docs/design.md](docs/design.md).
 
 ## Why each layer
 
@@ -192,14 +192,14 @@ To reach AdGuard and the app from the network outside this router too, for examp
 from a phone on the main router's Wi-Fi, open them to that network only:
 
 ```sh
-uci set firewall.adguard_modes=rule
-uci set firewall.adguard_modes.name=Allow-WAN-AdGuard-Modes
-uci set firewall.adguard_modes.family=ipv4
-uci set firewall.adguard_modes.proto=tcp
-uci set firewall.adguard_modes.src=wan
-uci set firewall.adguard_modes.src_ip=192.168.20.0/24    # that network
-uci set firewall.adguard_modes.dest_port='3000 8080'
-uci set firewall.adguard_modes.target=ACCEPT
+uci set firewall.adguard_pages=rule
+uci set firewall.adguard_pages.name=Allow-WAN-AdGuard-Pages
+uci set firewall.adguard_pages.family=ipv4
+uci set firewall.adguard_pages.proto=tcp
+uci set firewall.adguard_pages.src=wan
+uci set firewall.adguard_pages.src_ip=192.168.20.0/24    # that network
+uci set firewall.adguard_pages.dest_port='3000 8080'
+uci set firewall.adguard_pages.target=ACCEPT
 uci commit firewall && service firewall reload
 ```
 

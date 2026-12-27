@@ -6,7 +6,7 @@ behaves.
 
 ## Profiles in AdGuard Home
 
-AdGuard Home has no named profiles, in 0.107.79 or in 1.0.3. It has the parts:
+AdGuard Home (1.0.3) has no named profiles. It has the parts:
 rules can be limited to a client tag (`$ctag=`), and each device or group of
 addresses can have its own safe search, filtering switch and blocked services. A
 profile is one tag plus those settings, and a switch is one API call that takes
@@ -100,9 +100,3 @@ runs on GL.iNet routers and has no only-listed-sites mode.
 homework and bedtime profiles but needs Home Assistant.
 [Parental](https://github.com/jesusgarrigues/parental) grants temporary
 exceptions; it is from October 2026.
-
-## AdGuard Home 1.0
-
-[1.0.0](https://github.com/AdguardTeam/AdGuardHome/releases/tag/v1.0.0) came out
-2026-11-19 with a new interface; 1.0.3 is current. The configuration needs no
-migration. Some old API calls are gone; none that the mode switch needs.

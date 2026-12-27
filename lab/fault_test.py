@@ -71,7 +71,7 @@ class Broken(server.AdGuard):
 
 
 def config(test: agh.TestAGH, folder: Path) -> server.Config:
-    return server.Config(f"http://127.0.0.1:{test.http_port}", test.user, test.password, LAN, "x" * 8, folder / "modes.json", 80,
+    return server.Config(f"http://127.0.0.1:{test.http_port}", test.user, test.password, LAN, "x" * 8, folder / "state.json", 80,
                          profiles.FILE, folder / "none", folder / "none", folder / "none", folder / "none")
 
 
@@ -166,7 +166,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
         foreign = {"Old"} if "clashes" in what else set()
         for name in foreign:
             test.api("clients/add", OTHER | {"name": name, "ids": [PHONE, "02:aa:aa:aa:aa:aa"]})
-        (folder / "modes.json").unlink(missing_ok=True)
+        (folder / "state.json").unlink(missing_ok=True)
         adguard = Broken(config(test, folder))
         modes = server.Modes(config(test, folder), adguard, catalog)
         move(modes, **HOSTS)

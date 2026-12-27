@@ -1,21 +1,21 @@
 #!/bin/sh /etc/rc.common
 # shellcheck shell=dash disable=SC2034,SC1091,SC2154,SC3043
-# Modes: puts each device on a profile in AdGuard Home. Its settings are in
-# /etc/config/modes. updater.py puts this file in /etc/init.d.
+# AdGuard Profiles: puts each device on a profile in AdGuard Home. Its settings are in
+# /etc/config/adguard-profiles. updater.py puts this file in /etc/init.d.
 
 START=95
 USE_PROCD=1
 EXTRA_COMMANDS="check password remove"
 EXTRA_HELP="	check	Look at the settings and the profiles
-	password	Forget the password chosen in the app: the one in /etc/config/modes is valid again
-	remove	Take the app out, and its rules and clients out of AdGuard. The devices are kept in /opt/modes/state"
+	password	Forget the password chosen in the app: the one in /etc/config/adguard-profiles is valid again
+	remove	Take the app out, and its rules and clients out of AdGuard. The devices are kept in /opt/adguard-profiles/state"
 
-version=$(readlink -f "${MODES_VERSION:-/opt/modes/current}")
+version=$(readlink -f "${APP_VERSION:-/opt/adguard-profiles/current}")
 
 with_settings() { # with_settings COMMAND...: run it with NAME=value for each setting
 	local adguard_url adguard_user adguard_password password port profiles network lan
 	. /lib/functions/network.sh
-	config_load modes
+	config_load adguard-profiles
 	config_get adguard_url main adguard_url http://127.0.0.1:3000
 	config_get adguard_user main adguard_user
 	config_get adguard_password main adguard_password
@@ -25,7 +25,7 @@ with_settings() { # with_settings COMMAND...: run it with NAME=value for each se
 	config_get network main network lan
 	network_get_subnet lan "$network" || return 1
 	"$@" ADGUARD_URL="$adguard_url" ADGUARD_USER="$adguard_user" ADGUARD_PASSWORD="$adguard_password" \
-		MODES_PASSWORD="$password" MODES_PORT="$port" PROFILES="$profiles" LAN="$lan"
+		APP_PASSWORD="$password" APP_PORT="$port" PROFILES="$profiles" LAN="$lan"
 }
 
 server() { # server ACTION NAME=value...
@@ -38,8 +38,8 @@ launch() { # launch NAME=value...
 	procd_open_instance
 	procd_set_param command python3 -B "$version/app/server.py"
 	procd_set_param env "$@"
-	procd_set_param user modes
-	procd_set_param group modes
+	procd_set_param user adguard-profiles
+	procd_set_param group adguard-profiles
 	procd_set_param no_new_privs 1
 	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1
@@ -48,15 +48,15 @@ launch() { # launch NAME=value...
 }
 
 start_service() {
-	mkdir -p /var/run/modes
-	chown modes:modes /var/run/modes
-	chmod 700 /var/run/modes
+	mkdir -p /var/run/adguard-profiles
+	chown adguard-profiles:adguard-profiles /var/run/adguard-profiles
+	chmod 700 /var/run/adguard-profiles
 	with_settings launch || return 0 # the network is not up yet; the trigger below starts it
 }
 
 service_triggers() {
-	procd_add_reload_trigger modes
-	procd_add_raw_trigger "interface.*.up" 2000 /etc/init.d/modes reload
+	procd_add_reload_trigger adguard-profiles
+	procd_add_raw_trigger "interface.*.up" 2000 /etc/init.d/adguard-profiles reload
 }
 
 check() {
@@ -67,12 +67,12 @@ password() {
 	stop
 	with_settings server forget-password || return 1
 	start
-	echo "The app's password is the one in /etc/config/modes: uci get modes.main.password"
+	echo "The app's password is the one in /etc/config/adguard-profiles: uci get adguard-profiles.main.password"
 }
 
 remove() {
-	/etc/init.d/modes-update stop
-	/etc/init.d/modes-update disable
+	/etc/init.d/adguard-profiles-update stop
+	/etc/init.d/adguard-profiles-update disable
 	stop
 	disable
 	with_settings server remove || {
@@ -80,7 +80,7 @@ remove() {
 		echo "answers, or delete them in AdGuard: Settings > Client settings, and Filters > Custom filtering rules." >&2
 		return 1
 	}
-	sed -i '\|modes|d' /etc/sysupgrade.conf
-	rm -f /etc/init.d/modes /etc/init.d/modes-update /usr/share/acl.d/modes.json
+	sed -i '\|adguard-profiles|d' /etc/sysupgrade.conf
+	rm -f /etc/init.d/adguard-profiles /etc/init.d/adguard-profiles-update /usr/share/acl.d/adguard-profiles.json
 	echo "Removed. Every device follows AdGuard's own settings. app/install.sh brings the app back with its devices."
 }

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Modes: put each device on a profile in AdGuard Home.
+"""AdGuard Profiles: put each device on a profile in AdGuard Home.
 
 Runs on the OpenWrt router, next to AdGuard Home. AdGuard does the filtering;
 this program gives it the rules of each profile, and one client per device with
 the profile's settings and the device's current addresses. If it stops, AdGuard
 keeps the last ones. A device's "mode" is the id of the profile it is on.
 
-    server.py                   run; modes.init gives it its settings
+    server.py                   run; adguard-profiles.init gives it its settings
     server.py check             read profiles.json and say what is in it
     server.py check-settings    the same, and look at the settings
     server.py remove            take this app's clients and rules out of AdGuard
@@ -57,8 +57,8 @@ OTHERS_NAME = "Everything else"
 # AdGuard has a fixed set of client tags. The app gives one to each profile that
 # has rules of its own, these first.
 FIRST_TAGS = ("user_child", "user_regular", "user_admin")
-RULES_START = "! Modes app: start. It rewrites these lines from profiles.json."
-RULES_END = "! Modes app: end."
+RULES_START = "! AdGuard Profiles: start. It rewrites these lines from profiles.json."
+RULES_END = "! AdGuard Profiles: end."
 UPSTREAMS = {  # DNS services that block things themselves, in every mode
     "Cloudflare for Families": ("malware and adult sites", {
         "1.1.1.3", "1.0.0.3", "2606:4700:4700::1113", "2606:4700:4700::1003"}),
@@ -109,19 +109,19 @@ class Config:
     @classmethod
     def from_env(cls) -> Config:
         env = os.environ
-        needed = ("ADGUARD_URL", "ADGUARD_USER", "ADGUARD_PASSWORD", "LAN", "MODES_PASSWORD")
+        needed = ("ADGUARD_URL", "ADGUARD_USER", "ADGUARD_PASSWORD", "LAN", "APP_PASSWORD")
         missing = [name for name in needed if not env.get(name)]
         if missing:
-            raise SystemExit(f"these settings are missing: {', '.join(missing)}. Look at /etc/config/modes")
-        if len(env["MODES_PASSWORD"]) < PASSWORD_LENGTH:
-            raise SystemExit(f"the app's password in /etc/config/modes needs at least {PASSWORD_LENGTH} characters")
+            raise SystemExit(f"these settings are missing: {', '.join(missing)}. Look at /etc/config/adguard-profiles")
+        if len(env["APP_PASSWORD"]) < PASSWORD_LENGTH:
+            raise SystemExit(f"the app's password in /etc/config/adguard-profiles needs at least {PASSWORD_LENGTH} characters")
         try:
             return cls(
                 env["ADGUARD_URL"].rstrip("/"), env["ADGUARD_USER"], env["ADGUARD_PASSWORD"],
-                ipaddress.IPv4Interface(env["LAN"]), env["MODES_PASSWORD"],
-                Path(env.get("MODES_STATE", updater.STATE)), int(env.get("MODES_PORT", "8080")),
+                ipaddress.IPv4Interface(env["LAN"]), env["APP_PASSWORD"],
+                Path(env.get("APP_STATE", updater.STATE)), int(env.get("APP_PORT", "8080")),
                 Path(env.get("PROFILES") or profiles.FILE),
-                Path(env.get("MODES_STATUS", updater.STATUS)), Path(env.get("MODES_REQUEST", updater.REQUEST)),
+                Path(env.get("APP_STATUS", updater.STATUS)), Path(env.get("APP_REQUEST", updater.REQUEST)),
                 Path(env.get("LEASES", "/tmp/dhcp.leases")), Path(env.get("NEIGHBOURS", "/proc/net/arp")))
         except ValueError as exc:
             raise SystemExit(f"bad setting: {exc}") from exc
@@ -195,7 +195,7 @@ class AdGuard:
             with self.open("login", self.login, 15) as reply:
                 self.session = (reply.headers["Set-Cookie"] or "").partition(";")[0]
         except urllib.error.HTTPError as exc:
-            raise UserError("AdGuard refused this app's login. If the name and password in /etc/config/modes are right, "
+            raise UserError("AdGuard refused this app's login. If the name and password in /etc/config/adguard-profiles are right, "
                             "wait 15 minutes: AdGuard locks out after five wrong tries", HTTPStatus.BAD_GATEWAY) from exc
 
     def call(self, path: str, body: dict | None = None):
@@ -295,7 +295,7 @@ class Modes:
         path = self.config.state_file
         temporary = path.with_suffix(".new")
         with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            if os.geteuid() == 0:  # `service modes password`; the app must still be able to read it
+            if os.geteuid() == 0:  # `service adguard-profiles password`; the app must still be able to read it
                 owner = path.parent.stat()
                 os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
             json.dump(state, f, indent=1)
@@ -862,7 +862,7 @@ class Modes:
 
     @property
     def password(self) -> str:
-        """The one chosen in the app, or else the one in /etc/config/modes."""
+        """The one chosen in the app, or else the one in /etc/config/adguard-profiles."""
         return self.state["password"] or self.config.password
 
     def check_password(self, ip: str, password: object, wrong: UserError) -> None:
@@ -906,7 +906,7 @@ class Modes:
         return token
 
     def forget_password(self) -> None:
-        """Back to the one in /etc/config/modes."""
+        """Back to the one in /etc/config/adguard-profiles."""
         self.state["password"] = None
         self.save()
 
@@ -940,7 +940,7 @@ class Modes:
             waiting = time.time() - request.stat().st_mtime
         busy = bool(doing and doing["since"] > time.time() - UPDATE_SECONDS)
         if waiting is not None and waiting > REQUEST_SECONDS and not busy:
-            found["problem"] = ("The updater does not answer. On the router's own page, open System > Startup and start modes-update. "
+            found["problem"] = ("The updater does not answer. On the router's own page, open System > Startup and start adguard-profiles-update. "
                                 "If it is not there, run the app's installation again.")
         return {**found, "busy": busy or (waiting is not None and waiting <= REQUEST_SECONDS)}
 
@@ -957,8 +957,8 @@ class Modes:
         temporary = request.with_suffix(".new")
         temporary.write_text(json.dumps({"do": data["do"], **wanted[data["do"]]}))
         temporary.replace(request)
-        # modes-update.init waits for this event, and starts the updater with the rights that this app lacks.
-        said = subprocess.run(["ubus", "call", "service", "event", '{"type": "modes.update", "data": {}}'],
+        # adguard-profiles-update.init waits for this event, and starts the updater with the rights that this app lacks.
+        said = subprocess.run(["ubus", "call", "service", "event", '{"type": "adguard-profiles.update", "data": {}}'],
                               capture_output=True, text=True, timeout=10, check=False)
         if said.returncode:
             request.unlink(missing_ok=True)
@@ -1002,7 +1002,7 @@ class Modes:
 
 class Handler(BaseHTTPRequestHandler):
     modes: Modes  # set in main()
-    server_version = "modes"
+    server_version = "adguard-profiles"
     sys_version = ""
     timeout = 20
 
@@ -1029,7 +1029,7 @@ class Handler(BaseHTTPRequestHandler):
 
     @property
     def token(self) -> str:
-        found = re.search(r"(?:^|;\s*)modes=([\w-]+)", self.headers.get("Cookie", ""))
+        found = re.search(r"(?:^|;\s*)profiles_session=([\w-]+)", self.headers.get("Cookie", ""))
         return found[1] if found else ""
 
     def body(self) -> object:
@@ -1087,7 +1087,7 @@ class Handler(BaseHTTPRequestHandler):
             raise UserError("Log in first", HTTPStatus.UNAUTHORIZED)
 
     def reply_logged_in(self, token: str) -> None:
-        self.reply({"ok": True}, cookie=f"modes={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECONDS}")
+        self.reply({"ok": True}, cookie=f"profiles_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_SECONDS}")
 
     def post(self) -> None:
         modes, ip = self.modes, self.client_address[0]
@@ -1120,7 +1120,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"updates": modes.updates()})
         if self.path == "/api/logout":
             modes.log_out(self.token)
-            return self.reply({"ok": True}, cookie="modes=; Path=/; Max-Age=0")
+            return self.reply({"ok": True}, cookie="profiles_session=; Path=/; Max-Age=0")
         if self.path not in actions:
             raise UserError("no such action", HTTPStatus.NOT_FOUND)
         actions[self.path]()
@@ -1142,7 +1142,7 @@ class Server(ThreadingHTTPServer):
         """As HTTPServer does, but without looking up a name for this machine: that
         takes long while there is no internet."""
         TCPServer.server_bind(self)
-        self.server_name, self.server_port = "modes", self.server_address[1]
+        self.server_name, self.server_port = "adguard-profiles", self.server_address[1]
 
     def verify_request(self, request: socket.socket, client_address: tuple) -> bool:
         ip = client_address[0]

@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["bcrypt", "dnspython", "opencv-python-headless", "playwright"]
 # ///
-"""Test the Modes app against a private AdGuard Home, on loopback only.
+"""Test AdGuard Profiles against a private AdGuard Home, on loopback only.
 
 Addresses in 127.0.1.0/24 stand for the router's own network and 127.0.0.5 for
 the router's own lookups. Files stand for its lists of devices, and a script for ubus. Every profile is checked by asking AdGuard for names as the device.
@@ -88,12 +88,12 @@ class App:
         subprocess.run(["/usr/bin/python3", str(APP), action], env=self.env(), check=True)
 
     def env(self) -> dict[str, str]:
-        return {"PATH": f"{self.state}/bin:/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "MODES_STATE": str(self.state / "modes.json"),
+        return {"PATH": f"{self.state}/bin:/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "APP_STATE": str(self.state / "state.json"),
                "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": self.server.user,
                "ADGUARD_PASSWORD": self.server.password, "LAN": "127.0.1.1/24",
-               "MODES_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
+               "APP_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
                "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours),
-               "MODES_STATUS": str(self.state / "status.json"), "MODES_REQUEST": str(self.run / "request"), "MODES_PORT": str(self.port)}
+               "APP_STATUS": str(self.state / "status.json"), "APP_REQUEST": str(self.run / "request"), "APP_PORT": str(self.port)}
 
     def start(self) -> None:
         self.proc = subprocess.Popen(["setpriv", "--pdeathsig", "TERM", "/usr/bin/python3", str(APP)],
@@ -114,10 +114,11 @@ class App:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15, source_address=(source, 0))
         send = {"Content-Type": "application/json", "Cookie": self.cookie} | (headers or {})
         data = None if body is None else json.dumps(body).encode()
-        conn.request("GET" if body is None else "POST", path, data, send)
+        with contextlib.suppress(BrokenPipeError):  # the app may refuse a huge request before it has all of it
+            conn.request("GET" if body is None else "POST", path, data, send)
         reply = conn.getresponse()
         data = reply.read()
-        if found := re.match(r"(modes=[^;]+)", reply.getheader("Set-Cookie") or ""):
+        if found := re.match(r"(profiles_session=[^;]+)", reply.getheader("Set-Cookie") or ""):
             self.cookie = found[1]
         conn.close()
         return reply.status, json.loads(data) if data[:1] == b"{" else {"page": data.decode(errors="replace")}
@@ -258,7 +259,7 @@ def run(server: agh.TestAGH, app: App) -> None:
     def restart(schedules_on: bool) -> None:
         """As if the app had been stopped since yesterday."""
         app.stop()
-        file = app.state / "modes.json"
+        file = app.state / "state.json"
         saved = json.loads(file.read_text())
         saved["schedules_on"] = schedules_on
         saved["devices"][0]["since"] -= 86400
@@ -440,7 +441,7 @@ def trouble(server: agh.TestAGH, app: App) -> None:
           and "Elsewhere" not in {c["name"] for c in server.api("clients")["clients"]})
     expect(server, "the laptop after it", LAPTOP[1], "study")
 
-    state = app.state / "modes.json"
+    state = app.state / "state.json"
     app.state.chmod(0o500)
     status, said = app.call("/api/modes", {"changes": [{"mac": LAPTOP[0], "mode": "adguard-off"}]})
     check("a full disk refuses a change in words", status == 500 and "could not save" in said["error"], said)
@@ -563,7 +564,7 @@ def round_four(server: agh.TestAGH, app: App) -> None:
 
     print("A clock that is behind, and a profile that is gone")
     app.stop()
-    file = app.state / "modes.json"
+    file = app.state / "state.json"
     data, right = json.loads(file.read_text()), file.read_text()
     minute = (time.localtime().tm_hour * 60 + time.localtime().tm_min - 30) % 1440
     tablet = next(d for d in data["devices"] if d["name"] == "Tablet")
@@ -654,7 +655,7 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     app.stop()
     app.command("forget-password")
     app.start()
-    check("`service modes password` brings the first one back", login("abcdef") == 401 and login(was) == 200)
+    check("`service adguard-profiles password` brings the first one back", login("abcdef") == 401 and login(was) == 200)
     app.call("/api/devices/remove", {"mac": IPAD[0]})
 
 
@@ -679,7 +680,7 @@ def updates(app: App) -> dict:
     check("an unknown request is refused", app.call("/api/updates", {"do": "rm"})[0] == 400)
     check("a request is written for the updater", app.call("/api/updates", {"do": "to", "hash": "x", "more": 1})[1]["updates"]["busy"]
           and json.loads((app.run / "request").read_text()) == {"do": "to", "hash": "x"})
-    check("and the updater is woken", (app.state / "ubus.log").read_text() == 'call service event {"type": "modes.update", "data": {}}\n')
+    check("and the updater is woken", (app.state / "ubus.log").read_text() == 'call service event {"type": "adguard-profiles.update", "data": {}}\n')
     check("one at a time", app.call("/api/updates", {"do": "check"})[0] == 409)
     os.utime(app.run / "request", (time.time() - 60,) * 2)
     now = app.call("/api/updates")[1]["updates"]
