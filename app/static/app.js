@@ -398,6 +398,7 @@ async function pairSheet() {
         <p>No camera? Open this address on it</p>
         <p class="site">${esc(state.setup_url)}</p><p>and type this code:</p>
         <div class="code" aria-label="${p.code.split("").join(" ")}">${p.code.split("").map(d => `<span>${d}</span>`).join("")}</div>
+        <p class="soft">If its browser asks to find nearby devices, tap Allow.</p>
         <p class="wait soft">Waiting for the device</p>`, {update, closed: stop});
   };
   update();

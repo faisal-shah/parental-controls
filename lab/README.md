@@ -26,6 +26,8 @@ flowchart LR
 `bwrap`, `socat`, `Xvfb`, `setpriv`, `uv`, and a Playwright Chromium
 (`uvx playwright install chromium`). The first run downloads AdGuard Home
 (checksum pinned) and the ad filter.
+- A network where DNS over HTTPS works: the test AdGuard needs it. Behind the router that
+  this repo sets up, it is blocked, and the tests say "test AdGuard did not start".
 
 ## Commands
 

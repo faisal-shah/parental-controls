@@ -64,7 +64,8 @@ nobody the rights of root.
 - A device that copies another's MAC address gets that device's profile, once the
   other is off the network.
 - Names a device looked up before a switch stay in its own cache until they
-  expire.
+  expire: 1 to 5 minutes for many sites, an hour for some. AdGuard's *Override maximum
+  TTL*, on its DNS settings page, puts a limit on that for every device.
 
 ## Schedules act once
 
