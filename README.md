@@ -111,7 +111,9 @@ In this order. Make a backup first, on the router's page: System > Backup / Flas
 Firmware, *Generate archive*. Restoring it there undoes everything.
 
 The commands are for the router's shell, `ssh root@` and its address, which is
-192.168.10.1 in these examples. Every setting shows in the router's web page too.
+192.168.10.1 in these examples. The settings show in the router's web page too, except
+`localuse`, `/etc/config/adguardhome` and the app's own. System > System > *Notes* there is a
+good place to write down what you changed.
 
 ### 1. AdGuard Home on the router
 
