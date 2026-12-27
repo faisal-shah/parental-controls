@@ -65,7 +65,7 @@ Then look at each of these, and set the branch back at the end:
 | `logread -e python3` | no errors |
 | The app, *Version* | lists what is newer; installs it; goes back |
 | A version whose `server.py` ends at once | is not kept: the one before runs again |
-| `reboot` | the app, AdGuard and the names come back by themselves |
+| `reboot` | the app, AdGuard and the names come back by themselves, and `date` is right within a minute |
 | AdGuard's query log | shows each device's own address |
 | A device on another profile | opens and blocks what the profile says, also with 8.8.8.8 as its DNS server |
 | `service modes remove`, then the installation | AdGuard is as before the app; then the devices are back |

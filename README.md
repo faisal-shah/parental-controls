@@ -131,6 +131,11 @@ uci add_list network.wan.dns=1.1.1.3
 uci add_list network.wan.dns=1.0.0.3
 uci commit network
 
+uci -q delete system.ntp.server                         # time servers by number: with localuse=0 the
+uci add_list system.ntp.server=162.159.200.1            # time service cannot look names up, and the
+uci add_list system.ntp.server=162.159.200.123          # schedules follow the router's clock
+uci commit system
+
 uci set firewall.intercept_dns=redirect                 # a device with its own DNS setting
 uci set firewall.intercept_dns.name=Intercept-DNS       # gets AdGuard all the same
 uci set firewall.intercept_dns.target=DNAT
