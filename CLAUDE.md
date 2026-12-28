@@ -4,15 +4,17 @@
 addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 192.168.10.0/24 and 192.168.20.0/24.
 
-- `profiles.json` and `sites/*/domains.txt` are the single source of what opens.
-  `app/profiles.py` is the only place that reads them and builds rules.
+- `profiles.json` and `sites/*/domains.txt` are the single source of the built-in profiles
+  and services; a person's own are in the app's state (`app/library.py`).
+  `app/profiles.py` is the only place that builds rules, for both.
 - The app must not know any profile: no profile's id, name, colour or behaviour
   in the code. `lab/app_test.py` runs it with a set it has never seen.
 - Nothing is pasted into AdGuard for a profile; the app writes it.
 - AdGuard and the app run on the OpenWrt router. What is particular to a network goes
   in `/etc/config/adguard-profiles` there, not in the repo.
 - The block rule is `*$denyallow=...,dnstype=~CNAME,important`, never `@@` exceptions,
-  which switch off safe search, service blocks and the ad list.
+  which switch off safe search, service blocks and the ad list. The one exception is
+  `@@*$ctag=...`, for a profile that leaves AdGuard's layer out on purpose.
 - Lab tests must not touch the DNS, proxy, firewall or browsers of the computer
   they run on. Run `lab/leaktest.py` after changing the sandbox, proxy, harness
   or probe.
@@ -47,6 +49,8 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - The app uses the standard library only, of the packages that `app/install.sh` installs,
   and must run on Python 3.13.
 - The app is used mostly on phones: check 320 and 390 px, light and dark.
+- There may be many profiles: choose one from a list (`chooser()` in `app.js`), never from
+  a button for each.
 - Every button shows its new state at once, that it is at work until the answer is
   there, and goes back with a reason if it fails: `api()` in `app.js` does this for
   each tap. A page that waits for its first data says so.

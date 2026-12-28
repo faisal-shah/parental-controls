@@ -193,7 +193,7 @@ def run(server: agh.TestAGH, app: App) -> None:
     check("the device's own page shows its mode",
           app.call("/api/device", source=IPAD[1])[1] == {"known": True, "name": "Blue iPad", "next": None, "profile": {
               "id": "study", "name": "Study", "says": "A short list of sites, and nothing else.",
-              "color": "#17594a", "picture": "/pictures/book.svg"}})
+              "color": "#17594a", "picture": "/pictures/book.svg", "own": False}})
     check("the parent's page gives the setup page's address", state["setup_url"] == f"http://127.0.1.1:{app.port}/setup", state["setup_url"])
     check("and that opens", "Set up this device" in app.call("/setup")[1]["page"])
 
@@ -808,6 +808,192 @@ def other_profiles(server: agh.TestAGH, app: App) -> None:
     use_profiles(app, OTHER_PROFILES)
 
 
+LAYER = {"lists": True, "services": True, "adult": None, "malware": None, "safe_search": None}
+NO_LAYER = dict.fromkeys(LAYER, False)
+
+
+def settled(server: agh.TestAGH, ip: str, **want: str) -> tuple[bool, dict]:
+    """Whether the device gets these answers, once AdGuard has loaded its rules. A name's dots are written as _."""
+    until = time.monotonic() + 5
+    while (got := {n: answer(server, n.replace("_", "."), ip) for n in want}) != want and time.monotonic() < until:
+        time.sleep(0.1)
+    return got == want, got
+
+
+def own_library(server: agh.TestAGH, app: App) -> dict:
+    """Profiles and services that a person makes in the app. Returns the file with all of them."""
+    print("Profiles and services of one's own")
+    b, o = "blocked", "open"
+    app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
+    app.call("/api/modes", {"changes": [{"mac": "others", "mode": "adguard"}]})
+    app.call("/api/devices/put", {"mac": IPAD[0], "name": "Blue iPad", "mode": "adguard"})
+    file = app.state / "state.json"
+
+    def library() -> dict:
+        return app.call("/api/library")[1]
+
+    def service(kind: str, name: str, *domains: str, key: str | None = None) -> tuple[int, dict]:
+        return app.call("/api/library/service", {"kind": kind, "id": key, "name": name, "domains": domains})
+
+    def profile(name: str, only: list | None = None, blocks: tuple = (), adguard: tuple = (), layer: dict = LAYER, key: str | None = None) -> tuple[int, dict]:
+        return app.call("/api/library/profile", {"id": key, "name": name, "says": "", "color": "#2f6fdb", "picture": "kite", "only": only,
+                                                 "blocks": blocks, "block_services": adguard, "layer": layer})
+
+    def find(kind: str, name: str) -> dict:
+        return next(x for x in library()[kind] if x["name"] == name)
+
+    def switch(mode: str, mac: str = IPAD[0]) -> int:
+        return app.call("/api/modes", {"changes": [{"mac": mac, "mode": mode}]})[0]
+
+    house = server.api("blocked_services/get")
+    first = library()
+    check("the built-in ones are there and not one's own", not any(x["own"] for k in ("profiles", "allowed", "blocked") for x in first[k])
+          and len(first["allowed"]) == 8 and find("allowed", "Khan Academy")["users"] == ["Study"], first["allowed"])
+    check("AdGuard's services come with their sections", {"reddit", "tiktok"} <= {s["id"] for s in first["adguard"]}
+          and all(s["group"] for s in first["adguard"]) and first["house"], first["adguard"][:3])
+    check("not without logging in", app.call("/api/library", headers={"Cookie": ""})[0] == 401
+          and app.call("/api/library/file", headers={"Cookie": ""})[0] == 401
+          and app.call("/api/library/service", {"kind": "allowed", "name": "x", "domains": ["x.example"]}, headers={"Cookie": ""})[0] == 401)
+
+    read = app.call("/api/library/read", {"text": "\ufeffSchool.example\r\nhttps://files.example/\n\n# a note\n*.cdn.example # why\n||ads.example^\n"
+                                                  "a.example/page\ncom\nco.uk\n1.2.3.4\nschool.example\nx y.example"})[1]
+    check("a list is read, however it is written", read["domains"] == ["school.example", "files.example", "cdn.example", "ads.example"], read)
+    check("what is no address is named with its line", [w.partition(",")[0] for w in read["wrong"]] == ["Line 7", "Line 8", "Line 9", "Line 10", "Line 12"]
+          and "a.example" in read["wrong"][0], read["wrong"])
+
+    status, now = service("allowed", "My school", "school.example", "www.school.example", "cdn.example")
+    check("a service is made", status == 200 and find("allowed", "My school")["own"], now)
+    for what, answer_ in (("a name twice", service("allowed", "my SCHOOL", "b.example")), ("a built-in name", service("allowed", "Wikipedia", "b.example")),
+                          ("no name", service("allowed", " ", "b.example")), ("no address", service("allowed", "Empty")),
+                          ("a wrong address", service("allowed", "Bad", "com")), ("another kind", service("party", "Bad", "b.example")),
+                          ("a built-in one to change", service("allowed", "Khan", "b.example", key="khanacademy")),
+                          ("one that is gone", service("allowed", "Khan", "b.example", key="own-00000000"))):
+        check(f"refused: {what}", answer_[0] == 400 and "fit together" not in answer_[1]["error"], answer_)
+    service("blocked", "Card games", GAME)
+    school, games = find("allowed", "My school")["id"], find("blocked", "Card games")["id"]
+
+    names = {"school_example": o, "cdn_example": o, "en_wikipedia_org": o, "games_example": b, "ads_doubleclick_net": b, "reddit_com": b, "discord_com": b, "www_google_com": b}
+    status, now = profile("Homework", [school, "wikipedia"])
+    check("a profile is made", status == 200 and now["state"]["profiles"][-1]["says"] == "Only 2 services open.", now)
+    homework = find("profiles", "Homework")["id"]
+    switch(homework)
+    check("only its services open", *settled(server, IPAD[1], **names))
+    profile("Relaxed", None, (games,), ("discord",))
+    relaxed = find("profiles", "Relaxed")["id"]
+    switch(relaxed)
+    check("everything opens but what it and AdGuard block", *settled(server, IPAD[1], **names | {"other_example": o, "www_google_com": "safe"}))
+    profile("Relaxed", None, (games,), ("discord",), LAYER | {"services": False, "safe_search": False}, key=relaxed)
+    check("without AdGuard's blocked services and safe search, its own still count",
+          *settled(server, IPAD[1], reddit_com=o, discord_com=b, games_example=b, www_google_com=o, ads_doubleclick_net=b))
+    profile("Relaxed", None, (games,), ("discord",), NO_LAYER, key=relaxed)
+    check("without AdGuard's layer its own still count",
+          *settled(server, IPAD[1], reddit_com=o, discord_com=b, games_example=b, www_google_com=o, ads_doubleclick_net=o, cloak_allowed_example=o))
+    profile("Relaxed", [school, "google-search"], (games,), ("discord",), NO_LAYER, key=relaxed)
+    check("also when everything else is blocked",
+          *settled(server, IPAD[1], school_example=o, reddit_com=b, discord_com=b, games_example=b, www_google_com=o, google_com=o, other_example=b))
+    profile("Relaxed", None, (), (), NO_LAYER, key=relaxed)
+    check("with nothing of its own it is as AdGuard off", *settled(server, IPAD[1], reddit_com=o, games_example=o, ads_doubleclick_net=o))
+    expect(server, "another device meanwhile", LAPTOP[1], "adguard")
+
+    service("blocked", "Card games", GAME, "school.example", key=games)
+    profile("Homework", [school, "wikipedia"], (games,), key=homework)
+    switch(homework)
+    check("what is both allowed and blocked is blocked", *settled(server, IPAD[1], school_example=b, cdn_example=o, en_wikipedia_org=o))
+    draft = {"id": homework, "only": [school, "khanacademy"], "blocks": [games], "block_services": ["amazon"], "layer": LAYER}
+    found = app.call("/api/library/clashes", draft)[1]["clashes"]
+    check("and the page is told of it", {(c["service"], c["by"], len(c["domains"]), c["all"]) for c in found}
+          == {("My school", "Card games", 2, False), ("Khan Academy", "Amazon", 3, False)}, found)
+    server.api("blocked_services/update", {"ids": ["reddit", "amazon"], "schedule": {"time_zone": "UTC"}}, "PUT")
+    draft |= {"blocks": [], "block_services": []}
+    check("also of what AdGuard blocks for every device", [c["by"] for c in app.call("/api/library/clashes", draft)[1]["clashes"]] == ["Amazon"])
+    check("unless the profile leaves that out", app.call("/api/library/clashes", draft | {"layer": LAYER | {"services": False}})[1]["clashes"] == [])
+    server.api("blocked_services/update", house, "PUT")
+
+    service("allowed", "My school", "new.example", key=school)
+    check("a changed service changes the profile that uses it", *settled(server, IPAD[1], new_example=o, cdn_example=b))
+    check("which it names", find("allowed", "My school")["users"] == ["Homework"] and find("profiles", "Homework")["users"] == ["Blue iPad"])
+    for what, answer_ in (("a profile's name twice", profile("HOMEWORK")), ("a built-in profile to change", profile("Mine", key="study")),
+                          ("a service that is not there", profile("Mine", ["own-00000000"])), ("a service AdGuard lacks", profile("Mine", None, (), ("nonsense",))),
+                          ("a name that is too long", profile("x" * 25)),
+                          ("deleting a service in use", app.call("/api/library/remove", {"kind": "allowed", "id": school})),
+                          ("deleting a built-in one", app.call("/api/library/remove", {"kind": "profiles", "id": "study", "instead": "adguard"})),
+                          ("deleting a profile in use", app.call("/api/library/remove", {"kind": "profiles", "id": homework})),
+                          ("putting a deleted one in its place", app.call("/api/library/remove", {"kind": "profiles", "id": homework, "instead": homework}))):
+        check(f"refused: {what}", answer_[0] == 400 and "fit together" not in answer_[1]["error"], answer_)
+    check("and nothing changed", *settled(server, IPAD[1], new_example=o, cdn_example=b))
+
+    app.stop()
+    app.start()
+    check("all of it is there after a restart", {x["name"] for x in library()["profiles"] if x["own"]} == {"Homework", "Relaxed"})
+    saved = app.call("/api/library/file")[1]
+    kept = json.loads(file.read_text())
+
+    # A version without Wikipedia: here, the one before with another built-in service in its place
+    app.stop()
+    old = json.loads(json.dumps(kept).replace('"wikipedia"', '"encyclopedia"'))
+    old["kept"]["allowed"][0]["domains"].append("onlythere.example")
+    file.write_text(json.dumps(old))
+    app.start()
+    time.sleep(FIRST_ROUND)
+    mine = find("allowed", "Wikipedia 2")
+    check("a built-in service that an update removes becomes one's own", mine["own"] and "onlythere.example" in mine["domains"]
+          and mine["users"] == ["Homework"], mine)
+    check("and that is said", "no longer built in" in " ".join(app.call("/api/state")[1]["problems"]), app.call("/api/state")[1]["problems"])
+    check("the profile still opens it", *settled(server, IPAD[1], onlythere_example=o, en_wikipedia_org=o, new_example=o))
+    app.stop()
+    file.write_text(json.dumps(kept))
+    app.start()
+
+    plan = [{"at": 60, "mode": homework}, {"at": 300, "mode": relaxed}, {"at": 600, "mode": None}]
+    app.call("/api/schedule", {"mac": "all", "changes": plan})
+    app.call("/api/modes", {"changes": [{"mac": IPAD[0], "mode": relaxed, "minutes": 60, "then": homework}]})
+    app.call("/api/modes", {"changes": [{"mac": "others", "mode": homework}]})
+    check("where a profile is used is said", find("profiles", "Homework")["users"] == ["Blue iPad", "Everything else", "House schedule"], find("profiles", "Homework"))
+    now = app.call("/api/library/remove", {"kind": "profiles", "id": homework, "instead": relaxed})[1]["state"]
+    check("another takes a deleted profile's place everywhere", now["schedule"] == [{"at": 60, "mode": relaxed}, {"at": 600, "mode": None}]
+          and (now["others"]["mode"], now["devices"][0]["mode"], now["devices"][0]["until"], now["devices"][0]["then"]) == (relaxed, relaxed, None, None), now)
+    app.call("/api/schedule", {"mac": "all", "changes": []})
+    for mac in (IPAD[0], "others"):
+        switch("adguard", mac)
+    app.call("/api/library/remove", {"kind": "profiles", "id": relaxed})
+    for kind, key in (("allowed", school), ("blocked", games)):
+        app.call("/api/library/remove", {"kind": kind, "id": key})
+    check("everything of one's own can be deleted", not any(x["own"] for k in ("profiles", "allowed", "blocked") for x in library()[k]))
+    check("and leaves no rule", server.api("filtering/status")["user_rules"].count("@@*$ctag=user_regular") == 0)
+
+    for what, bad in (("another file", {"a": 1}), ("a list", [1]), ("half a file", {"adguard-profiles": 1, "profiles": []}),
+                      ("an id of a built-in one", saved | {"allowed": [saved["allowed"][0] | {"id": "study"}]}),
+                      ("a wrong address in it", saved | {"allowed": [saved["allowed"][0] | {"domains": ["com"]}]}),
+                      ("a service missing", saved | {"allowed": []})):
+        said = app.call("/api/library/restore", {"file": bad})
+        check(f"refused: {what}", said[0] == 400 and not any(x["own"] for x in library()["allowed"] + library()["profiles"]), said)
+    service("allowed", "My school", "other.example")
+    app.call("/api/library/restore", {"file": saved})
+    now = library()
+    check("the file brings everything back, beside what is here", [x["name"] for k in ("profiles", "allowed", "blocked") for x in now[k] if x["own"]]
+          == ["Homework", "Relaxed", "My school", "My school 2", "Card games"], [x["name"] for x in now["allowed"]])
+    again = app.call("/api/library/restore", {"file": saved})[1]["library"]
+    check("twice changes nothing more", again == now)
+    switch(homework)
+    check("and it works", *settled(server, IPAD[1], new_example=o, en_wikipedia_org=o, other_example=b, cdn_example=b))
+
+    made = 0
+    while (said := profile(f"P{made}", []))[0] == 200:
+        made += 1
+    check("one profile more than AdGuard has tags is refused in words", 10 < made < 21 and "can tell apart only" in said[1]["error"], (made, said))
+    check("and is not kept", not [x for x in library()["profiles"] if x["name"] == f"P{made}"])
+    for x in library()["profiles"]:
+        if re.fullmatch(r"P\d+", x["name"]):
+            app.call("/api/library/remove", {"kind": "profiles", "id": x["id"]})
+    switch("adguard")
+    for kind in ("profiles", "allowed", "blocked"):
+        for x in library()[kind]:
+            if x["own"]:
+                app.call("/api/library/remove", {"kind": kind, "id": x["id"]})
+    app.call("/api/devices/remove", {"mac": IPAD[0]})
+    return saved
+
+
 def use_profiles(app: App, data: dict) -> None:
     app.profiles = app.state / "profiles.json"
     app.profiles.write_text(json.dumps(data))
@@ -844,20 +1030,251 @@ def other_shots(app: App, folder: Path) -> None:
         page.wait_for_timeout(300)
         page.screenshot(path=folder / "other-plan.png")
         page.click("[data-close]")
-        page.click("#explain")
-        page.wait_for_selector(".modes")
+        page.click("#to-library")
         for see in ("teen", "night"):
-            page.click(f"#see-{see}")
+            page.click(f"[data-profile={see}]")
+            page.wait_for_selector("#sheet[open] .mode")
             page.wait_for_timeout(300)
             page.screenshot(path=folder / f"other-{see}.png")
+            page.click("[data-close]")
         page.set_viewport_size({"width": 1280, "height": 860})
         page.screenshot(path=folder / "other-computer.png")
-        page.click("[data-close]")
+        page.click("#leave-library")
+        page.wait_for_selector(".device")
         page.set_viewport_size({"width": 320, "height": 640})
         check("no sideways scroll at 320 px", not page.evaluate("document.documentElement.scrollWidth > innerWidth"))
         page.screenshot(path=folder / "other-small.png")
         browser.close()
     check("no script errors", not errors, errors)
+
+
+def library_shots(app: App, folder: Path, page: object, shot: object) -> None:
+    """Profiles and services, made and changed as a person does it."""
+    def top(px: int = 0) -> None:
+        page.evaluate(f"document.getElementById('sheet').scrollTop = {px}")
+
+    def full(name: str) -> None:
+        """The whole of a sheet that is longer than the screen."""
+        high = page.evaluate("document.getElementById('sheet-body').scrollHeight")
+        page.set_viewport_size({"width": 390, "height": max(844, high + 60)})
+        shot(name)
+        page.set_viewport_size({"width": 390, "height": 844})
+
+    def small_buttons(where: str) -> None:
+        low = [(b.evaluate("e => e.getBoundingClientRect().height"), b.inner_text() or b.get_attribute("aria-label")) for b in page.locator(f"{where} button:visible").all()]
+        check(f"{where}: every button is at least 44 px high", min(low)[0] >= 44, min(low))
+
+    def done(what: str) -> None:
+        page.wait_for_selector(f"#toast:has-text('{what}')")
+        page.wait_for_selector("#sheet:not([open])", state="attached")
+        page.evaluate("document.getElementById('toast').innerHTML = ''")
+
+    def slow(route: object) -> None:
+        page.wait_for_timeout(1200)
+        route.continue_()
+
+    page.route("**/api/library", slow)
+    page.click("#to-library")
+    page.wait_for_selector("#library .wait")
+    shot("library-loading")
+    page.wait_for_selector("[data-profile=study]")
+    page.unroute("**/api/library")
+    shot("library-profiles")
+    small_buttons("#library")
+    page.click("[data-profile=study]")
+    page.wait_for_selector("#sheet[open] .mode")
+    page.locator(".sites summary").first.click()
+    shot("phone-study")
+    check("a built-in profile can only be copied", page.locator("#copy").count() == 1 and not page.locator("#edit, #drop").count())
+    full("phone-study-full")
+    page.click("[data-close]")
+    for see in ("adguard", "adguard-off"):
+        page.click(f"[data-profile={see}]")
+        page.wait_for_selector("#sheet[open] .mode")
+        full(f"phone-{see}")
+        page.click("[data-close]")
+
+    page.click("[data-tab=allowed]")
+    shot("library-allowed-empty")
+    page.click("[data-service=khanacademy]")
+    shot("library-built-in-service")
+    page.click("[data-close]")
+    page.click("[data-new=allowed]")
+    shot("service-new")
+    page.click("#service .keep button")
+    page.wait_for_selector("#toast:has-text('Give the service a name')")
+    page.fill("#service-name", "My school")
+    page.fill("#more-domains", "https://school.example/\nportal.example/login\ncom")
+    page.click("#add-domains")
+    page.wait_for_selector("#service .warn")
+    shot("service-wrong-lines")
+    page.set_input_files("#domain-file", {"name": "school.txt", "mimeType": "text/plain", "buffer": b"# school\nfiles.example\nschool.example\ncdn.example\n"})
+    page.wait_for_selector(".domains >> text=cdn.example")
+    check("typed and uploaded addresses come together", page.locator(".domains li").all_inner_texts() == ["school.example", "files.example", "cdn.example"],
+          page.locator(".domains li").all_inner_texts())
+    page.click("[data-out='files.example']")
+    page.click("#sheet [data-close]")
+    page.wait_for_selector("#toast:has-text('not saved')")
+    shot("service-unsaved")
+    check("closing does not lose what is not saved", page.input_value("#service-name") == "My school")
+    page.route("**/api/library/service", lambda route: route.fulfill(status=502, json={"error": "AdGuard is not answering. Nothing was changed."}))
+    page.click("#service .keep button")
+    page.wait_for_selector("#toast:has-text('not answering')")
+    check("nor does a failed save", page.input_value("#service-name") == "My school" and page.locator(".domains li").count() == 2)
+    page.unroute("**/api/library/service")
+    page.click("#toast button:has-text('Try again')")
+    done("My school is saved")
+    shot("library-allowed")
+
+    page.click("[data-tab=blocked]")
+    shot("library-blocked")
+    page.fill("#adguard input", "discrod")
+    found = page.locator("#adguard .line").all_inner_texts()
+    check("a name typed wrong is still found, and few others", "Discord" in found and len(found) < 4, found)
+    page.fill("#adguard input", "youtub")
+    shot("library-search")
+    page.fill("#adguard input", "")
+
+    page.click("[data-tab=profiles]")
+    page.click("[data-new=profile]")
+    full("profile-new")
+    page.fill("#profile-name", "Homework")
+    page.click("[data-picture=kite]")
+    page.click("[data-shut=true]")
+    page.click("#allowed")
+    check("a new profile starts with what keeps a device connected", page.locator("[data-tick][aria-checked=true]").all_inner_texts()[0].startswith("Connection"))
+    page.locator("[data-tick]", has_text="My school").click()
+    page.locator("[data-tick]", has_text="Khan Academy").click()
+    shot("profile-allowed")
+    small_buttons("#sheet")
+    page.click("#done")
+    page.click("#blocked")
+    page.click("#adguard-ticks [data-fold-all]")
+    page.wait_for_timeout(200)
+    check("all sections open", page.locator("#adguard-ticks .fold[aria-expanded=false]").count() == 0
+          and page.locator("#adguard-ticks [data-tick]").count() > 100)
+    page.click("#adguard-ticks [data-fold-all]")
+    page.click("#adguard-ticks [data-fold=shopping]")
+    page.locator("#adguard-ticks [data-tick=amazon]").click()
+    page.fill("#adguard-ticks input", "tik")
+    page.locator("#adguard-ticks [data-tick=tiktok]").click()
+    shot("profile-search")
+    page.fill("#adguard-ticks input", "")
+    check("a section counts what is chosen", "1 chosen" in page.inner_text("#adguard-ticks [data-fold=shopping]"))
+    page.locator("#adguard-ticks [data-fold=shopping]").scroll_into_view_if_needed()
+    shot("profile-blocked")
+    page.click("#add-service")
+    page.fill("#service-name", "Card games")
+    page.fill("#more-domains", "cards.example\nschool.example")
+    shot("profile-add-service")
+    page.click("#service .keep button")  # takes what was typed too
+    page.wait_for_selector("[data-tick]:has-text('Card games')")
+    check("a service added on the way is chosen", page.locator("[data-tick]", has_text="Card games").get_attribute("aria-checked") == "true")
+    page.click("[data-back-to]")
+    page.wait_for_selector("#clashes .warn")
+    check("what blocks an allowed service is named", page.locator("#clashes .warn").count() == 2, page.inner_text("#clashes"))
+    full("profile-clash")
+    small_buttons("#sheet")
+    page.click("#lists")
+    check("without AdGuard's layer its parts are gone", not page.locator("#adult").count())
+    page.click("#lists")
+    page.click("#malware")
+    page.go_back()
+    page.wait_for_selector("#toast:has-text('not saved')")
+    check("the phone's Back does not lose it either", page.input_value("#profile-name") == "Homework")
+    page.click("#profile .keep button")
+    done("Homework is saved")
+    shot("library-own-profile")
+    made = next(x for x in app.call("/api/library")[1]["profiles"] if x["name"] == "Homework")
+    check("it is saved as it was made", (len(made["only"]), len(made["blocks"]), made["block_services"], made["layer"]["malware"], made["layer"]["adult"], made["picture"])
+          == (3, 1, ["amazon", "tiktok"], False, None, "/pictures/kite.svg"), made)
+
+    page.locator("[data-profile^=own-]").click()
+    page.wait_for_selector("#sheet[open] .mode")
+    full("profile-own")
+    page.click("#copy")
+    check("a copy starts from it", page.input_value("#profile-name") == "Homework copy")
+    page.click("#profile .keep button")
+    done("Homework copy is saved")
+    page.go_back()
+    page.wait_for_selector("#home:not([hidden])")
+    for n in range(8):
+        reply = app.call("/api/library/profile", {**made, "id": None, "picture": None, "name": f"Another profile, no. {n}"})
+        check(f"profile {n + 6} is made", reply[0] == 200, reply)
+    page.reload()
+    page.wait_for_selector(".device")
+    page.select_option(".device[data-mode=adguard] select", label="Homework copy")
+    page.wait_for_selector("#toast:has-text('Homework copy')")
+    page.evaluate("document.getElementById('toast').innerHTML = ''; scrollTo(0, 0)")
+    shot("home-many-profiles")
+    page.set_viewport_size({"width": 320, "height": 640})
+    page.evaluate("document.querySelector('.device').scrollIntoView()")
+    shot("small-many-profiles")
+    page.click("#plan-all")
+    page.select_option("#paint", label="Another profile, no. 7")
+    check("a profile is chosen for a time", page.locator("#paint option:checked").inner_text() == "Another profile, no. 7"
+          and page.locator(".zone.on.tint").count() > 0)
+    shot("small-plan-many-profiles")
+    page.click("[data-close]")
+    page.evaluate("scrollTo(0, 0)")
+    page.click("#to-library")
+    page.wait_for_selector("[data-profile=study]")
+    shot("small-library")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.locator("[data-profile]", has_text="Homework copy").click()
+    page.wait_for_selector("#drop")
+    page.click("#drop")
+    page.wait_for_selector("#instead")
+    check("deleting waits for a profile to use instead", page.is_disabled("#drop"))
+    page.select_option("#instead", "adguard")
+    shot("profile-delete")
+    page.click("#drop")
+    done("Homework copy is deleted")
+
+    page.locator("[data-profile]", has_text="Homework").click()
+    page.click("#edit")
+    page.emulate_media(color_scheme="dark")
+    full("profile-dark")
+    page.click("#blocked")
+    shot("profile-blocked-dark")
+    page.set_viewport_size({"width": 320, "height": 640})
+    shot("small-profile-blocked")
+    page.click("#done")
+    shot("small-profile")
+    page.emulate_media(color_scheme="light")
+    page.click("[data-close]")
+    page.wait_for_timeout(300)
+    check("with nothing changed it just closes", not page.locator("#sheet[open]").count())
+    page.set_viewport_size({"width": 1280, "height": 860})
+    shot("computer-library")
+    page.click("[data-tab=blocked]")
+    shot("computer-blocked")
+    page.set_viewport_size({"width": 390, "height": 844})
+
+    page.click("[data-tab=profiles]")
+    with page.expect_download() as got:
+        page.click("a[download]")
+    got.value.save_as(folder / "saved.json")
+    page.locator("[data-profile]", has_text="Homework").click()
+    page.click("#drop")
+    page.click("#drop.sure, #drop")
+    done("Homework is deleted")
+    page.set_input_files("#restore-file", folder / "saved.json")
+    page.wait_for_selector("#go")
+    shot("library-restore")
+    page.click("#go")
+    done("Restored")
+    check("a saved file brings a deleted profile back", page.locator("[data-profile]", has_text="Homework").count() == 1)
+    for kind in ("profiles", "allowed", "blocked"):
+        for x in app.call("/api/library")[1][kind]:
+            if x["own"]:
+                app.call("/api/library/remove", {"kind": kind, "id": x["id"]})
+    page.reload()
+    page.wait_for_selector("[data-profile=study]")
+    page.click("#leave-library")
+    page.wait_for_selector("#home:not([hidden])")
+    check("back from a page that was loaded again stays in the app", page.url.endswith(f":{app.port}/"), page.url)
+    page.wait_for_selector(".device")
 
 
 def shots(app: App, folder: Path, status: dict) -> None:
@@ -907,22 +1324,22 @@ def shots(app: App, folder: Path, status: dict) -> None:
         app.call("/api/claim", {"code": code}, IPAD[1])
         page.wait_for_selector("#device", timeout=20000)
         page.fill("#device-name", "Blue iPad")
-        page.click("[data-start=study]")
+        page.select_option("#start-on", "study")
         shot("phone-set-up")
         page.click("#device .main")
         page.wait_for_selector(".device")
         for name, new, mode in (("laptop", "Family laptop", "adguard"), ("Pixel-9", "Pixel", "adguard-off")):
             page.locator("#strangers li", has_text=name).get_by_role("button").click()
             page.fill("#device-name", new)
-            page.click(f"[data-start={mode}]")
+            page.select_option("#start-on", mode)
             page.click("#device .main")
             page.wait_for_selector(f".device[data-mode={mode}]:has-text('{new}')")
         page.click("#plan-all")
         shot("phone-plan-empty")
         page.click("#more")
         shot("phone-plan")
-        check("a first period is a night", page.inner_text(".zone-edit small") == "10:00 PM to 7:00 AM, overnight",
-              page.inner_text(".zone-edit small"))
+        check("a first period is a night", page.inner_text(".zone-edit h3") == "10:00 PM to 7:00 AM, overnight",
+              page.inner_text(".zone-edit h3"))
         track, grip = page.locator(".track").bounding_box(), page.locator("[data-end=from]").bounding_box()
         page.mouse.move(grip["x"] + 22, grip["y"] + 22)
         page.mouse.down()
@@ -941,11 +1358,11 @@ def shots(app: App, folder: Path, status: dict) -> None:
         for key in ("hour='9'", "half='720'", "hour='3'", "minute='45'"):  # over the night and back
             page.click(f"[data-{key}]")
         page.click("#to")
-        check("a short period", page.inner_text(".zone-edit small") == "3:00 PM to 3:45 PM", page.inner_text(".zone-edit small"))
+        check("a short period", page.inner_text(".zone-edit h3") == "3:00 PM to 3:45 PM", page.inner_text(".zone-edit h3"))
         page.mouse.click(track["x"] + track["width"] * .4, page.locator(".track").bounding_box()["y"] + 20)
         shot("phone-plan-blank")
         page.mouse.click(track["x"] + track["width"] * (15.4 / 24) + 12, page.locator(".track").bounding_box()["y"] + 20)
-        check("a tap close to a short period picks it", page.inner_text(".zone-edit small") == "3:00 PM to 3:45 PM")
+        check("a tap close to a short period picks it", page.inner_text(".zone-edit h3") == "3:00 PM to 3:45 PM")
         shot("phone-plan-short")
         page.set_viewport_size({"width": 1280, "height": 860})
         shot("computer-plan")
@@ -971,12 +1388,16 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.wait_for_selector("#schedules:not(.busy)[aria-checked=false]")
         check("more taps on a button at work do nothing", len(asked) == 1, len(asked))
         page.unroute("**/api/schedules")
-        page.route("**/api/modes", lambda route: route.fulfill(status=502, json={"error": "AdGuard is not answering"}))
-        page.click(".device[data-mode=adguard-off] [data-mode=study]")
+        page.route("**/api/modes", lambda route: (page.wait_for_timeout(1500), route.fulfill(status=502, json={"error": "AdGuard is not answering"})))
+        page.select_option(".device[data-mode=adguard-off] select", "study")
+        page.wait_for_selector(".device[data-mode=adguard-off] .choose.busy select:disabled")
+        check("a list shows what was chosen at once", page.input_value(".device[data-mode=adguard-off] select") == "study")
+        shot("phone-chosen")
         page.wait_for_selector("#toast:has-text('not answering')")
         page.wait_for_timeout(5000)
         shot("phone-failed")
-        check("a switch that failed goes back", page.locator(".device[data-mode=adguard-off] .pick .on").inner_text() == "AdGuard off")
+        check("a switch that failed goes back", page.input_value(".device[data-mode=adguard-off] select") == "adguard-off"
+              and page.locator(".device[data-mode=adguard-off] select:enabled").count() == 1)
         page.unroute("**/api/modes")
         page.click("#toast button:has-text('Try again')")
         page.wait_for_selector("#toast:has-text('Pixel: Study')")
@@ -1000,23 +1421,15 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.locator(".device .name").first.click()
         shot("phone-device")
         page.click("[data-close]")
-        page.click("#explain")
-        page.wait_for_selector(".modes")
-        page.click("#see-study")
-        page.locator(".sites summary").first.click()
-        shot("phone-study")
-        page.evaluate("document.getElementById('sheet').scrollTop = 9999")
-        shot("phone-study-end")
-        page.click("#see-adguard")
-        page.evaluate("document.getElementById('sheet').scrollTop = 0")
-        shot("phone-adguard")
-        page.click("#see-adguard-off")
-        shot("phone-off")
-        page.set_viewport_size({"width": 1280, "height": 860})
-        shot("computer-modes")
-        page.set_viewport_size({"width": 390, "height": 844})
-        page.click("[data-close]")
-        page.click("#all-study")
+        library_shots(app, folder, page, shot)
+        page.click(".device[data-mode=adguard-off] select")
+        page.evaluate("document.querySelector('.device').dataset.old = 1; state.strangers = [{mac: '5c:00:00:00:00:09', name: 'New one', ip: ''}]; draw()")
+        check("a list that is open is not drawn again", page.locator("[data-old]").count() == 1)
+        page.keyboard.press("Escape")
+        page.evaluate("draw()")
+        check("and is once it is closed", page.locator("[data-old]").count() == 0)
+        check("all devices are said to be on different profiles", page.locator("#mode-all option:checked").inner_text() == "Different profiles")
+        page.select_option("#mode-all", "study")
         page.wait_for_selector("#toast button")
         check("all devices on study", page.locator(".device[data-mode=study]").count() == 4)
         page.click("#toast button")
@@ -1030,11 +1443,14 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.evaluate("document.getElementById('toast').innerHTML = ''; scrollTo(0, 0)")
         shot("phone-unprotected")
         check("the switch says until when", "until" in page.inner_text("#protection"), page.inner_text("#protection"))
-        page.click("#explain")
+        page.click("#to-library")
+        page.click("[data-profile=adguard]")
         page.wait_for_selector("#sheet .warn")
         page.wait_for_timeout(300)
         page.screenshot(path=folder / "phone-explain-unprotected.png")
         page.click("[data-close]")
+        page.go_back()
+        page.wait_for_selector("#home:not([hidden])")
         page.click("#protection")
         page.wait_for_selector("#protection[aria-checked=true]")
         page.evaluate("document.getElementById('toast').innerHTML = ''")
@@ -1045,7 +1461,7 @@ def shots(app: App, folder: Path, status: dict) -> None:
         shot("computer-home")
         page.set_viewport_size({"width": 320, "height": 640})
         shot("small-home")
-        small = [b.evaluate("e => e.getBoundingClientRect().height") for b in page.locator("#app button:visible").all()]
+        small = [b.evaluate("e => e.getBoundingClientRect().height") for b in page.locator("#app button:visible, #app select:visible").all()]
         check("every button is at least 44 px high", min(small) >= 44, min(small))
         page.set_viewport_size({"width": 390, "height": 844})
         update_shots(app, status, page, shot)
@@ -1073,6 +1489,7 @@ def main() -> int:
             trouble(server, app)
             round_four(server, app)
             status = updates(app)
+            own_library(server, app)
             if args.shots:
                 shots(app, args.shots, status)
             other_profiles(server, app)

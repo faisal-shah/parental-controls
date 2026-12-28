@@ -35,6 +35,7 @@ import agh
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 sys.dont_write_bytecode = True
 
+import library
 import profiles
 import server
 
@@ -93,7 +94,7 @@ def shown_and_there(modes: server.Modes, foreign: set[str]) -> str:
         p, client = modes.profiles[entry["mode"]], clients[name]
         ids = {str(modes.config.lan.network)} if entry["mac"] == server.OTHERS else {entry["mac"], *now.get(entry["mac"], [])}
         tags = [modes.state["tags"][p.id]] if p.has_rules else []
-        if set(client["ids"]) != ids or (client["tags"] or []) != tags or client["filtering_enabled"] != p.lists:
+        if set(client["ids"]) != ids or (client["tags"] or []) != tags or client["filtering_enabled"] != p.filtering:
             return f"{name}: {client['ids']} {client['tags']} instead of {sorted(ids)} {tags}"
     if foreign - {c["name"] for c in modes.adguard.call("clients")["clients"] or []}:
         return "a hand-made client is gone"
@@ -132,6 +133,22 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
 
     timer = lambda m: m.set_modes([{"mac": LAPTOP, "mode": "adguard-off", "minutes": 30}])
     plan = lambda m: m.set_schedule({"mac": "all", "changes": PLAN})
+    nothing = dict.fromkeys(library.LAYER, False)
+    service = lambda *domains, key=None: lambda m: m.put_service({"kind": "allowed", "id": key, "name": "School", "domains": domains})
+    profile = lambda layer, key=None: lambda m: m.put_profile({
+        "id": key, "name": "Homework", "color": "#2f6fdb", "picture": None, "only": ["wikipedia", "own-1"], "blocks": [],
+        "block_services": ["discord"], "layer": layer})
+    follow = {"lists": True, "services": True, "adult": None, "malware": None, "safe_search": None}
+    made = [service("school.example"), profile(follow)]  # own-1 and own-2
+    worn = [*made, lambda m: m.set_modes([{"mac": IPAD, "mode": "own-2"}]),
+            lambda m: m.set_schedule({"mac": "all", "changes": [{"at": 60, "mode": "own-2"}, {"at": 120, "mode": None}]})]
+    file = {}
+
+    def save_and_delete(m: server.Modes) -> None:
+        file.update(json.loads(json.dumps(library.save_all(m.state["own"], m.state["kept"]))))
+        m.remove_own({"kind": "profiles", "id": "own-2"})
+        m.remove_own({"kind": "allowed", "id": "own-1"})
+
     # What to do first, then the steps to break, each of which stands on its own.
     actions = {
         "a device is set up": ([], [lambda m: m.put_device({"mac": PHONE, "name": "Phone", "mode": "adguard-off"})]),
@@ -154,11 +171,24 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
                                                         [lambda m: move(m, laptop="127.0.1.12", phone="127.0.1.11")]),
         "protection is switched off": ([], [lambda m: m.set_protection(False, None)]),
         "protection is switched on": ([lambda m: m.set_protection(False, None)], [lambda m: m.set_protection(True, None)]),
+        "a service is made": ([], [service("school.example")]),
+        "a profile is made": (made[:1], [profile(follow)]),
+        "a profile in use is changed": (worn, [profile(nothing, "own-2")]),
+        "a service in use is changed": (worn, [service("other.example", key="own-1")]),
+        "a profile in use is deleted": (worn, [lambda m: m.remove_own({"kind": "profiles", "id": "own-2", "instead": "study"})]),
+        "a service is deleted": (made[:1], [lambda m: m.remove_own({"kind": "allowed", "id": "own-1"})]),
+        "a device goes to a new profile": (made, [lambda m: m.set_modes([{"mac": IPAD, "mode": "own-2"}])]),
+        "a saved file is restored": ([*made, save_and_delete], [lambda m: m.restore_library({"file": file})]),
         "a device that clashes with a hand-made client": ([], [lambda m: m.put_device({"mac": PHONE, "name": "Phone", "mode": "study"})]),
     }
 
+    def kept(m: server.Modes) -> list:
+        """What must be as before when the person is told that it failed."""
+        return json.loads(json.dumps([[(d["name"], d["mode"]) for d in m.entries()], m.state["schedule"], m.state["own"]]))
+
     def start(what: str, first: list) -> tuple[server.Modes, Broken, set[str]]:
-        clock[0] = NOON
+        clock[0], number = NOON, itertools.count(1)
+        library.new_id = lambda: f"own-{next(number)}"
         for c in test.api("clients")["clients"] or []:
             test.api("clients/delete", {"name": c["name"]})
         test.api("filtering/set_rules", {"rules": ["||mine.example^"]})
@@ -194,7 +224,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
             reached = False
             for kind, restart in itertools.product(("never arrives", "answer lost", "AdGuard stays away", "cannot save"), (False, True)):
                 modes, adguard, foreign = start(what, first)
-                before = [(d["name"], d["mode"]) for d in modes.entries()]
+                before = kept(modes)
                 saves, write = 0, modes.write
 
                 def failing_write(state: dict, at: int = step, write: object = write) -> None:
@@ -226,8 +256,8 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
                 if (now := contents(again)) not in right:
                     bad = f"AdGuard holds {now[:600]} instead of {right[-1][:600]}"
                 elif not (bad := shown_and_there(again, foreign)) and refused and len(steps) == 1 and not moves \
-                        and [(d["name"], d["mode"]) for d in again.entries()] != before:
-                    bad = f"refused, but {[(d['name'], d['mode']) for d in again.entries()]}"
+                        and kept(again) != before:
+                    bad = f"refused, but {kept(again)}"
                 if bad:
                     bad = f"step {step}, {kind}{', then a restart' * restart}: {bad}"
                     break

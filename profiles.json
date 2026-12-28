@@ -1,5 +1,6 @@
 {
   "default": "adguard",
+  "start": ["device-basics"],
   "profiles": [
     {
       "id": "study",

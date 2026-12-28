@@ -9,7 +9,7 @@ It is built from parts that each do one job:
 |---|---|---|
 | [AdGuard Home](https://github.com/AdguardTeam/AdGuardHome) | Answers every name lookup, or blocks it. All filtering happens here | Settings below |
 | Cloudflare for Families | The DNS service AdGuard asks. Blocks malware and adult sites again | Settings below |
-| Profiles | Say what a device may open: Study, AdGuard and AdGuard off here, or your own | `profiles.json`, `sites/` |
+| Profiles | Say what a device may open: Study, AdGuard and AdGuard off here, and those you make in the app | `profiles.json`, `sites/` |
 | AdGuard Profiles, a small web app | Puts each device on a profile, by hand, by timer or by schedule, and gives AdGuard the rules | `app/` |
 | OpenWrt router | Runs both, and sends every DNS lookup to AdGuard | Settings below |
 | Browser policies | Close the ways around it inside Chrome and Firefox | `browsers/` |
@@ -53,7 +53,7 @@ follow it as it is.
 | On the router only | Holds |
 |---|---|
 | `/etc/config/adguard-profiles` | AdGuard's login, the app's password, and optional settings |
-| `/opt/adguard-profiles/state/` | Your devices, their profiles and schedules. The app writes it |
+| `/opt/adguard-profiles/state/` | Your devices, their profiles and schedules, and the profiles and services you made. The app writes it |
 | `/etc/adguardhome/`, `/opt/adguardhome/` | AdGuard's settings; its lists, history and statistics |
 
 ## What happens to a lookup

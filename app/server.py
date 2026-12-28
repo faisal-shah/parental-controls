@@ -39,6 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
 
+import library
 import profiles
 import updater
 
@@ -57,7 +58,7 @@ OTHERS_NAME = "Everything else"
 # AdGuard has a fixed set of client tags. The app gives one to each profile that
 # has rules of its own, these first.
 FIRST_TAGS = ("user_child", "user_regular", "user_admin")
-RULES_START = "! AdGuard Profiles: start. It rewrites these lines from profiles.json."
+RULES_START = "! AdGuard Profiles: start. It rewrites these lines."
 RULES_END = "! AdGuard Profiles: end."
 UPSTREAMS = {  # DNS services that block things themselves, in every mode
     "Cloudflare for Families": ("malware and adult sites", {
@@ -68,7 +69,7 @@ UPSTREAMS = {  # DNS services that block things themselves, in every mode
 CODE_SECONDS = 600
 CODE_TRIES = 10  # for each address
 SESSION_SECONDS = 180 * 86400
-MAX_BODY = 64 * 1024
+MAX_BODY = 512 * 1024  # a file with all of a person's profiles and services
 UPDATE_SECONDS = 900  # after this, an update that has not ended is taken for stopped
 REQUEST_SECONDS = 30  # and a request that nobody took, for lost
 CONNECTIONS = 20  # at once, for each address
@@ -239,7 +240,7 @@ class Modes:
 
     def __init__(self, config: Config, adguard: AdGuard, catalog: profiles.Profiles):
         self.config, self.adguard = config, adguard
-        self.profiles, self.default = catalog.by_id, catalog.default
+        self.built_in, self.default = catalog, catalog.default
         self.services: dict[str, dict] | None = None  # AdGuard's, by id; asked for once
         self.lock = threading.RLock()
         self.pairing: dict | None = None
@@ -251,29 +252,47 @@ class Modes:
         self.failed_logins: dict[str, list[float]] = {}
         self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
                       "schedule": [], "managed": [], "tags": {}, "rules": [], "sessions": {},
-                      "password": None, "note": None}
+                      "password": None, "note": None, "own": copy.deepcopy(library.EMPTY),
+                      "kept": {kind: [] for kind in library.KINDS}}  # see library.keep()
         self.stored = copy.deepcopy(self.state)  # what the file holds
         if config.state_file.exists():
             self.state.update(json.loads(config.state_file.read_text()))
             self.stored = copy.deepcopy(self.state)
-            self.leave_missing_profiles()
+            notes = self.adopt_services()
+            self.build()
+            if notes := [*notes, *self.leave_missing_profiles()]:
+                self.state["note"] = {"text": " ".join(notes), "until": int(time.time()) + 86400}
+                print(*notes, file=sys.stderr, flush=True)
+        else:
+            self.build()
 
-    def leave_missing_profiles(self) -> None:
+    def build(self) -> None:
+        """All profiles and services: those that come with the app, and a person's own."""
+        self.all = self.built_in.with_own(self.state["own"])
+        self.profiles = self.all.by_id
+        self.state["kept"] = library.keep(self.state["own"], self.built_in)
+
+    def adopt_services(self) -> list[str]:
+        """Keep what a person's profiles use of the services that this version lacks."""
+        names = library.adopt(self.state["own"], self.state["kept"], self.built_in)
+        said = f"{' and '.join(names)}: no longer built in, and now among your own services, with the domains from the version before."
+        return [said] if names else []
+
+    def leave_missing_profiles(self) -> list[str]:
         """Put the default where a profile is named that profiles.json no longer has."""
         def known(mode: str | None) -> str | None:
             return mode if mode is None or mode in self.profiles else self.default
 
         lost = {m for e in self.entries() for m in (e["mode"], e["then"], e["resume"])}
         lost |= {c["mode"] for owner in (*self.entries(), self.state) for c in owner["schedule"]}
-        if lost := lost - {None, *self.profiles}:
-            text = (f"This version has no profile {' or '.join(sorted(lost))}. Devices and schedules that used it are now on "
-                    f"{self.profiles[self.default].name}. Going to another version does not bring that back: check them.")
-            self.state["note"] = {"text": text, "until": int(time.time()) + 86400}
-            print(text, file=sys.stderr, flush=True)
+        lost -= {None, *self.profiles}
         for entry in self.entries():
             entry.update({k: known(entry[k]) for k in ("mode", "then", "resume")})
         for owner in (*self.entries(), self.state):
             owner["schedule"] = tidy([{**c, "mode": known(c["mode"])} for c in owner["schedule"]])
+        said = (f"This version has no profile {' or '.join(sorted(lost))}. Devices and schedules that used it are now on "
+                f"{self.profiles[self.default].name}. Going to another version does not bring that back: check them.")
+        return [said] if lost else []
 
     # Storage
 
@@ -319,6 +338,7 @@ class Modes:
                 # What was already added to AdGuard is ours to take out again.
                 before["managed"] = sorted({*before["managed"], *self.state["managed"]})
                 self.state = before
+                self.build()
                 with contextlib.suppress(UserError, OSError):
                     self.sync()
                     self.save()
@@ -382,7 +402,7 @@ class Modes:
         p = self.profiles[mode]
         data = {"name": name, "ids": sorted(ids), "upstreams": [],
                 "tags": [self.state["tags"][mode]] if p.has_rules else [],
-                "use_global_settings": p.follows, "filtering_enabled": p.lists,
+                "use_global_settings": p.follows, "filtering_enabled": p.filtering,
                 "use_global_blocked_services": p.services, "blocked_services": []}
         if not p.follows:
             now = self.settings(p, house)
@@ -423,13 +443,14 @@ class Modes:
         for profile in need:
             if profile not in tags:
                 if not free:
-                    raise UserError(f"AdGuard has tags for only {len(supported)} profiles with rules")
+                    raise UserError(f"AdGuard can tell apart only {len(supported)} profiles that allow or block services of their own. "
+                                    "Delete one that you do not need.")
                 tags[profile] = free[0]
                 free = [t for t in free if t != free[0]]
         self.state["tags"] = tags
 
-    def known_services(self) -> dict[str, dict]:
-        if self.services is None:
+    def known_services(self, again: bool = False) -> dict[str, dict]:
+        if self.services is None or again:
             self.services = {s["id"]: s for s in self.adguard.call("blocked_services/all")["blocked_services"]}
         return self.services
 
@@ -574,7 +595,7 @@ class Modes:
             search = now["safe_search"]
             return {**p.look(), "lists": p.lists, "services": p.services, "adult": now["adult"], "malware": now["malware"],
                     "only": None if p.only is None else [{"name": s.name, "domains": s.domains} for s in p.only],
-                    "block_sites": p.block_sites, "block_services": named(p.block_services),
+                    "blocks": [{"name": s.name, "domains": s.domains} for s in p.blocks], "block_services": named(p.block_services),
                     "safe_search": [k for k, on in search.items() if on and k != "enabled"] if search["enabled"] else []}
 
         return {
@@ -622,6 +643,87 @@ class Modes:
                 self.problems.pop("protection", None)
                 if not self.protection["on"]:
                     self.problems["protection"] = PROTECTION_OFF
+
+    # Profiles and services
+
+    def show_library(self) -> dict:
+        """All profiles and services as they were made, for the pages that change them."""
+        with self.lock:
+            services = sorted(self.known_services(again=True).values(), key=lambda s: s["name"].casefold())
+            house = self.adguard.call("blocked_services/get")["ids"] or []
+            says = {p["id"]: p["says"] for p in self.state["own"]["profiles"]}
+
+            def shown(kind: str) -> list[dict]:
+                return [{"id": s.id, "name": s.name, "own": s.own, "domains": s.domains, "users": library.users(self.all, kind, s.id)}
+                        for s in getattr(self.all, kind).values()]
+
+            return {"profiles": [{**p.look(), "written": says.get(p.id, p.says), "only": None if p.only is None else [s.id for s in p.only],
+                                  "blocks": [s.id for s in p.blocks], "block_services": p.block_services, "users": self.users(p.id),
+                                  "layer": {part: getattr(p, part) for part in library.LAYER}} for p in self.profiles.values()],
+                    "allowed": shown("allowed"), "blocked": shown("blocked"), "house": house,
+                    "adguard": [{"id": s["id"], "name": s["name"], "group": s.get("group_id", "")} for s in services],
+                    "pictures": profiles.pictures(), "start": self.all.start}
+
+    def users(self, mode: str) -> list[str]:
+        """The devices and schedules that name a profile."""
+        there = [d["name"] for d in self.entries() if mode in (d["mode"], d["then"], d["resume"])]
+        planned = lambda owner: any(c["mode"] == mode for c in owner["schedule"])
+        return [*there, *(["House schedule"] if planned(self.state) else []),
+                *(f"Schedule of {d['name']}" for d in self.entries() if planned(d))]
+
+    @contextlib.contextmanager
+    def change_library(self):
+        """Change a person's profiles and services, and what follows from it, or nothing."""
+        try:
+            with self.change():
+                yield self.state["own"]
+                self.build()
+        except profiles.ProfileError as exc:
+            raise UserError(str(exc)) from exc
+
+    def put_service(self, data: dict) -> None:
+        if data.get("kind") not in library.KINDS:
+            raise UserError("no such kind of service")
+        with self.change_library() as own:
+            library.put_service(own, self.all, data["kind"], data)
+
+    def put_profile(self, data: dict) -> None:
+        with self.change_library() as own:
+            library.put_profile(own, self.all, data, set(self.known_services()))
+
+    def remove_own(self, data: dict) -> None:
+        kind, key = data.get("kind"), data.get("id")
+        if kind not in library.EMPTY:
+            raise UserError("no such kind")
+        with self.change_library() as own:
+            library.remove(own, self.all, kind, key)
+            if kind == "profiles" and (names := self.users(key)):
+                if data.get("instead") not in self.profiles.keys() - {key}:
+                    raise UserError(f"{' and '.join(names)} {'use' if len(names) > 1 else 'uses'} this profile. Choose another for that first.")
+                self.replace_profile(key, data["instead"])
+
+    def replace_profile(self, old: str, new: str) -> None:
+        for entry in self.entries():
+            entry.update({k: new for k in ("mode", "then", "resume") if entry[k] == old})
+            if entry["then"] == entry["mode"]:
+                entry.update(until=None, then=None)  # a timer that would change nothing
+        for owner in (*self.entries(), self.state):
+            owner["schedule"] = tidy([{**c, "mode": new if c["mode"] == old else c["mode"]} for c in owner["schedule"]])
+
+    def restore_library(self, data: dict) -> None:
+        with self.change_library() as own:
+            library.restore_all(own, self.built_in, data.get("file"))
+
+    def clashes(self, data: dict) -> list[dict]:
+        """For a profile that is being edited: see library.clashes()."""
+        with self.lock:
+            services = self.known_services()
+            try:
+                made = {"id": "", "name": "", "says": "-", "color": "", "picture": None, **library.draft(data, self.all, None)}
+            except profiles.ProfileError as exc:
+                raise UserError(str(exc)) from exc
+            return library.clashes(profiles.parse_own(made, self.all.allowed, self.all.blocked), services,
+                                   self.adguard.call("blocked_services/get")["ids"] or [])
 
     # The clock
 
@@ -1010,8 +1112,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def send(self, status: int, body: bytes, kind: str, cookie: str | None = None,
-             cache: str = "no-store") -> None:
+             cache: str = "no-store", save_as: str | None = None) -> None:
         self.send_response(status)
+        if save_as:
+            self.send_header("Content-Disposition", f'attachment; filename="{save_as}"')
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
@@ -1079,6 +1183,14 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/updates":
             self.need_login()
             self.reply({"updates": self.modes.updates()})
+        elif path == "/api/library":
+            self.need_login()
+            self.reply(self.modes.show_library())
+        elif path == "/api/library/file":
+            self.need_login()
+            state = self.modes.state
+            self.send(200, json.dumps(library.save_all(state["own"], state["kept"]), indent=1).encode(), "application/json",
+                      save_as="adguard-profiles.json")
         else:
             self.reply({"error": "no such page"}, 404)
 
@@ -1115,6 +1227,20 @@ class Handler(BaseHTTPRequestHandler):
             "/api/pairing/start": modes.start_pairing,
             "/api/pairing/stop": lambda: setattr(modes, "pairing", None),
         }
+        changes = {
+            "/api/library/profile": modes.put_profile,
+            "/api/library/service": modes.put_service,
+            "/api/library/remove": modes.remove_own,
+            "/api/library/restore": modes.restore_library,
+        }
+        if self.path in changes:
+            changes[self.path](data)
+            return self.reply({"library": modes.show_library(), "state": modes.view()})
+        if self.path == "/api/library/clashes":
+            return self.reply({"clashes": modes.clashes(data)})
+        if self.path == "/api/library/read":
+            domains, wrong = profiles.read_list(str(data["text"]))
+            return self.reply({"domains": domains, "wrong": wrong})
         if self.path == "/api/updates":
             modes.ask_updater(data)
             return self.reply({"updates": modes.updates()})
@@ -1180,7 +1306,7 @@ def check(path: Path) -> int:
     print(f"{path}:")
     for p in catalog.by_id.values():
         opens = "everything opens" if p.only is None else ", ".join(s.name for s in p.only) or "nothing opens"
-        blocks = [*p.block_sites, *p.block_services]
+        blocks = [*(d for s in p.blocks for d in s.domains), *p.block_services]
         print(f"  {p.name}{' (default)' if p.id == catalog.default else ''}: {opens}{', except ' + ', '.join(blocks) if blocks else ''}")
     return 0
 

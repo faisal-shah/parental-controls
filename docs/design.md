@@ -20,6 +20,10 @@ Limits:
   a profile's extra services become rules, taken from AdGuard's own definitions.
 - `only` is one `*$denyallow=...,important` rule. Allow rules (`@@`) would switch off safe
   search, blocked services and the ad list for the sites they name.
+- A profile without AdGuard's layer but with rules of its own is the exception: there that is
+  the aim. AdGuard's filtering switch would turn off the profile's rules too, so it stays on,
+  and `@@*$ctag=...` sets the lists aside. The profile's own rules have `$important` and win over it.
+- AdGuard has 21 client tags, and a profile with rules needs one of its own.
 - AdGuard loads changed rules in the background, within about a second. That
   happens when profiles are edited, not when a device is switched.
 

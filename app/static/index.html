@@ -25,9 +25,10 @@
 </form>
 
 <div id="app" hidden>
+<div id="home">
   <header>
     <h1>AdGuard Profiles</h1>
-    <button id="explain" class="plain">What they do</button>
+    <button id="to-library" class="plain">Profiles</button>
     <button id="add-top" class="main">Add a device</button>
   </header>
   <div id="problems" role="status"></div>
@@ -41,11 +42,14 @@
   </footer>
   <div class="bar"><button id="add-bottom" class="main">Add a device</button></div>
 </div>
+<div id="library" hidden></div>
+</div>
 
 <dialog id="sheet" aria-labelledby="sheet-title"><div id="sheet-body"></div></dialog>
 <div id="toast" role="status"></div>
 <script src="profile.js"></script>
 <script src="qr.js"></script>
 <script src="app.js"></script>
+<script src="library.js"></script>
 </body>
 </html>

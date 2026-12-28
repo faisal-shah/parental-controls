@@ -1,10 +1,50 @@
 # Profiles
 
-A profile says what a device may open. `profiles.json` holds them all, and the
-app knows nothing about any of them beyond this file: rename them, change them,
-add or remove some.
+A profile says what a device may open. It is made of three things:
 
-## Using your own
+- **AdGuard's layer**: what AdGuard blocks for every device, all of it, part of it or none.
+- **Everything else** opens, or is blocked. When it is blocked, only the **allowed
+  services** of the profile open.
+- Its **blocked services**, on top of that: AdGuard's, or lists of domains.
+
+**If anything blocks a site, it is blocked.** Allowing a service only takes it out of
+"everything else is blocked".
+
+Profiles and services come from two places:
+
+| | Where | Who changes it |
+|---|---|---|
+| Built in | `profiles.json` and `sites/`, with each version of the app | Whoever pushes to the repo. The app shows them and copies them |
+| Your own | The app's state on the router | Anyone with the app's password, on its *Profiles* page |
+
+The app knows nothing about any built-in profile beyond `profiles.json`: rename them,
+change them, add or remove some.
+
+## Your own, in the app
+
+*Profiles*, at the top of the page, has three parts: the profiles, the services to
+allow and the services to block. A built-in one can be copied and the copy changed.
+
+- **A service of your own** is a name and a list of domains, typed or from a text file:
+  one domain per line, `#` for notes. Each includes its subdomains. A single page of a
+  site cannot be listed, and `com` or `co.uk` cannot either. The app says which lines it left out.
+- **AdGuard's services** are read from AdGuard each time, in its own sections.
+- **Changing a service** changes every profile that uses it. One in use cannot be deleted.
+- **Deleting a profile in use** asks for another to take its place on devices and in schedules.
+- **Clashes** are shown while you edit: what the profile allows and something else in it blocks.
+- **AdGuard's layer** goes as a whole, or without some of its parts. Its block lists cannot
+  be left out alone.
+- **At most 21 profiles** can have services of their own, less the tags that your own clients
+  in AdGuard use: see [design.md](design.md#profiles-in-adguard-home).
+
+They stay through updates and are in the router's backup. *Save a copy* writes them to one
+file, and *Restore from a file* adds what such a file has: one that is there already
+becomes as it is in the file, and nothing is deleted.
+
+If a version no longer has a built-in service that a profile of yours uses, the service
+becomes one of your own, with the domains it had. A message says so.
+
+## Changing the built-in ones
 
 1. Fork this repo and edit `profiles.json`, or keep a copy elsewhere and point
    `profiles` in `/etc/config/adguard-profiles` at it. The copy must be readable by everyone
@@ -23,10 +63,10 @@ differs, or the two lists have to be kept the same by hand.
 
 An allow rule on AdGuard's pages does not open a site under a profile with `only`,
 unless it has `$important`, as those that AdGuard's *Unblock* button writes. Its
-DNS allowlists do too, and so does a DNS rewrite, for its name. *What they do* in
-the app names them. The same goes for a site in `block_sites` or `block_services`.
+DNS allowlists do too, and so does a DNS rewrite, for its name. The app names them
+where it shows what a profile does. The same goes for a site in `block_sites` or `block_services`.
 
-## A profile
+## A profile in `profiles.json`
 
 ```json
 {
@@ -41,7 +81,7 @@ the app names them. The same goes for a site in `block_sites` or `block_services
 
 | Setting | Meaning |
 |---|---|
-| `id` | What devices and schedules remember. Changing it makes a new profile |
+| `id` | What devices and schedules remember. Changing it makes a new profile. It cannot begin with `own-` |
 | `name`, `says` | What people see: a short name, and one line about it |
 | `color` | `#rrggbb`. The app picks white or dark text to go on it |
 | `picture` | A file from `app/static/pictures/`: `book`, `door`, `kite` or `moon`. May be left out |
@@ -57,13 +97,14 @@ What it does. Everything left out follows AdGuard's own settings:
 | `services` | `false`: the services blocked in AdGuard are open |
 | `adult`, `malware`, `safe_search` | `true` or `false`: on or off, whatever AdGuard is set to |
 
-A domain includes its subdomains. `lists: false` cannot go together with `only`,
-`block_sites` or `block_services`, because AdGuard then ignores every rule for
-the device.
+A domain includes its subdomains. `lists: false` together with `only`,
+`block_sites` or `block_services` needs `services`, `adult`, `malware` and
+`safe_search` to be `false` too: AdGuard cannot leave out its lists alone then.
 
 `default`, beside `profiles`, is the profile of a device nobody has set up, until
 it is switched in the app. It is also what a device gets when its profile is
-removed from the file.
+removed from the file. `start` names the folders in `sites/` that a new profile, made in
+the app, allows at first when everything else is blocked.
 
 A profile where nothing opens:
 

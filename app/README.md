@@ -11,7 +11,9 @@ A device's *mode*, in the code and the state, is the id of its profile.
 |---|---|
 | `server.py` | The server, and the logic for devices, timers, schedules and pairing |
 | `profiles.py` | Reads and checks `profiles.json` and `sites/`, and builds AdGuard's rules |
-| `static/index.html`, `app.js` | The parent's page |
+| `library.py` | Profiles and services made in the app: checking, changing, saving to a file and restoring |
+| `static/index.html`, `app.js` | The parent's page: devices, timers, schedules, updates |
+| `static/library.js` | Its *Profiles* page |
 | `static/setup.html`, `setup.js` | The page a child's device opens |
 | `static/profile.js`, `app.css`, `pictures/` | How a profile looks, for both |
 | `static/qr.js` | The QR code to add a device |
@@ -84,7 +86,8 @@ sequenceDiagram
 - **Each version has its own folder** in `/opt/adguard-profiles/versions/`. An update cut short
   by a power failure is undone when the router starts.
 - **Going back** also brings back that version's `profiles.json`. Devices and
-  schedules stay.
+  schedules stay, and so do your own profiles and services. A version from before those
+  existed keeps them but cannot use them: it puts devices on them on the default profile.
 - Whoever can push to that branch can write code that runs as root on this router
   once it is installed. Protect that account, or follow a fork: `repository`.
 
@@ -108,8 +111,9 @@ Profiles without rules of their own need none.
 
 Every 30 seconds the app repairs its rules and clients if they were changed.
 
-*What they do* in the app shows each profile's effect, with AdGuard's settings at
-that moment where the profile follows them.
+*Profiles* in the app shows each profile's effect, with AdGuard's settings at
+that moment where the profile follows them, and makes and changes your own:
+[docs/profiles.md](../docs/profiles.md#your-own-in-the-app).
 
 ## Which device is which
 
