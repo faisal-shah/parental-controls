@@ -47,6 +47,7 @@ that this repo sets up it is blocked, and the tests say "test AdGuard did not st
 | `./app_test.py --shots DIR` | Runs the app against the test AdGuard: pairing, switching, timers, schedules, failures, profiles and services made in the app, its history, built-in ones it has never seen, and its pages in a browser. `HNW_AGH=VERSION:SHA256` with a fresh `HNW_STATE` tests another AdGuard |
 | `./fault_test.py [SEED]` | Breaks every action at each of its calls to AdGuard and each save, with and without a restart, and runs schedules through random days |
 | `./update_test.py` | Runs the updater against a made-up router and GitHub: updates, going back, versions that do not start, and a power cut at every step |
+| `./recorder_test.py --shots DIR --adguard` | Runs the recorder's extension in Chromium on made-up sites, sorts its file and those of phones, and compares `sort.py`'s reading of the ad list with AdGuard's |
 
 Exit status is 0 when everything passed.
 
@@ -87,7 +88,7 @@ Write `sites/NAME.py` with:
 - `discover(session)` returning page URLs, and `visit(session, url)`, for
   `crawl.py`.
 
-Then: record with `--open`; run with the main domain only to see the checks
+Then: record with `--open`, or by hand with [the recorder](../recorder/README.md); run with the main domain only to see the checks
 fail; try the hosts the site owns or plainly needs; bisect the rest if that
 fails; try dropping every entry that opens other sites; repeat the final list.
 

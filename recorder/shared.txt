@@ -1,0 +1,49 @@
+# Domains that open more than the site that asked for them, and what. A subdomain counts too.
+# With *. in front: the names in it change all the time, so a list needs all of it.
+ajax.googleapis.com              # only Google's JavaScript libraries
+fonts.googleapis.com             # only web fonts
+fonts.gstatic.com                # only web fonts
+maps.googleapis.com              # only Google's maps
+storage.googleapis.com           # any public file in Google Cloud Storage
+firebasestorage.googleapis.com   # files of every Firebase app
+firestore.googleapis.com         # data of every Firebase app
+identitytoolkit.googleapis.com   # signing in to every Firebase app
+googleapis.com                   # many Google services
+gstatic.com                      # files of all Google services
+googleusercontent.com            # files that people have put on Google
+google.com                       # search and every other Google service
+youtube.com                      # all of YouTube
+youtube-nocookie.com             # any YouTube video, embedded; with googlevideo.com
+*.googlevideo.com                # the video files of YouTube
+ytimg.com                        # pictures of YouTube
+ggpht.com                        # pictures of YouTube and other Google services
+vimeo.com                        # all of Vimeo
+vimeocdn.com                     # videos and pictures of all of Vimeo
+wistia.com                       # videos of all of Wistia's customers
+jwplayer.com                     # videos of all of JW Player's customers
+jwpcdn.com                       # videos of all of JW Player's customers
+s3.amazonaws.com                 # any public file in Amazon S3
+jsdelivr.net                     # any public package or GitHub file
+unpkg.com                        # any public npm package
+esm.sh                           # any public npm package
+cdnjs.cloudflare.com             # only well-known JavaScript libraries
+code.jquery.com                  # only jQuery
+challenges.cloudflare.com        # only Cloudflare's check for robots
+hcaptcha.com                     # only a check for robots
+githubusercontent.com            # any public file on GitHub
+github.com                       # all of GitHub
+wikimedia.org                    # pictures and files of all Wikimedia projects
+wikipedia.org                    # all of Wikipedia
+archive.org                      # copies of most web sites
+cloudinary.com                   # pictures of all of Cloudinary's customers
+imgix.net                        # pictures of all of Imgix's customers
+typekit.net                      # only web fonts
+use.fontawesome.com              # only icons
+facebook.com                     # all of Facebook
+fbcdn.net                        # pictures and videos of Facebook and Instagram
+microsoftonline.com              # signing in to every Microsoft service
+live.com                         # Outlook, OneDrive and other Microsoft services
+office.com                       # every Microsoft Office service
+sharepoint.com                   # files of all organisations on SharePoint
+stripe.com                       # payments on every site that uses Stripe
+zendesk.com                      # help pages of all of Zendesk's customers

@@ -63,6 +63,9 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - A device's "mode" in the code is the id of its profile. On screen say profile.
 - A schedule acts once per change. Never make it enforce one.
 - Site logins come from the environment (`IEW_USER`, `IEW_PASS`).
+- The recorder keeps names of domains and no other part of an address, and sends nothing.
+  Run `lab/recorder_test.py --shots DIR --adguard` after changing `recorder/`. A test browser
+  never gets the real `DISPLAY` or `WAYLAND_DISPLAY`: with neither it cannot open a window.
 - `browsers/mac.mobileconfig` is generated: run `browsers/build-mac.py` after
   changing a policy file.
 - Router settings go through UCI, so they show in the web interface.

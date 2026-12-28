@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Site Recorder",
+  "version": "1.0",
+  "description": "Records which domains a site uses, in the tabs you choose, into a file.",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage", "webNavigation", "webRequest"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Site Recorder" },
+  "icons": { "128": "icon.png" }
+}

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Site Recorder</title>
+<link rel="stylesheet" href="popup.css">
+<body>
+<form id="new" hidden>
+  <label for="name">Name of the site</label>
+  <input id="name" maxlength="60" required autocomplete="off" spellcheck="false">
+  <button class="main">Record this tab</button>
+  <p class="soft">The page loads again, so that everything it asks for is seen.</p>
+</form>
+<p id="elsewhere" class="soft" hidden>Open the site in this tab to record it.</p>
+<p id="error" role="alert" hidden></p>
+<main id="recordings"></main>
+<script src="popup.js"></script>
+</body>
+</html>

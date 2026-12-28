@@ -13,6 +13,7 @@ It is built from parts that each do one job:
 | AdGuard Profiles, a small web app | Puts each device on a profile, by hand, by timer or by schedule, and gives AdGuard the rules | `app/` |
 | OpenWrt router | Runs both, and sends every DNS lookup to AdGuard | Settings below |
 | Browser policies | Close the ways around it inside Chrome and Firefox | `browsers/` |
+| Site Recorder | A Chrome extension and a script that find out which domains a site needs | `recorder/` |
 | Lab | Tests all of it without touching the real network | `lab/` |
 
 ## How it fits together
@@ -274,5 +275,6 @@ to install.
 | `profiles.json` | `app/server.py check` |
 | `browsers/*.json` | `browsers/build-mac.py` |
 | `sites/` | `app/server.py check`, `lab/run.py SITE` |
+| `recorder/` | `lab/recorder_test.py --shots DIR --adguard` |
 | The rule's form, in `app/profiles.py` | `lab/rule_forms.py`, `lab/app_test.py` |
 | The lab's isolation | `lab/leaktest.py` |
