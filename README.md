@@ -53,7 +53,7 @@ follow it as it is.
 | On the router only | Holds |
 |---|---|
 | `/etc/config/adguard-profiles` | AdGuard's login, the app's password, and optional settings |
-| `/opt/adguard-profiles/state/` | Your devices, their profiles and schedules, and the profiles and services you made. The app writes it |
+| `/opt/adguard-profiles/state/` | Your devices, their profiles and schedules, the profiles and services you made, and the history of changes. The app writes it |
 | `/etc/adguardhome/`, `/opt/adguardhome/` | AdGuard's settings; its lists, history and statistics |
 
 ## What happens to a lookup

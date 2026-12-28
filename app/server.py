@@ -17,6 +17,7 @@ Needs nothing but Python 3.13 and its standard library.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import copy
 import hashlib
 import hmac
@@ -39,6 +40,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
 
+import history
 import library
 import profiles
 import updater
@@ -75,6 +77,9 @@ REQUEST_SECONDS = 30  # and a request that nobody took, for lost
 CONNECTIONS = 20  # at once, for each address
 CONNECTIONS_SIDE = 150  # and for the children's network, and for all others
 CONNECTION_SECONDS = 60
+BY = contextvars.ContextVar("by", default="The app itself")  # where a change comes from, for the history
+# What a browser calls itself, and what that is: it tells apart phones that are not on the router's own network.
+MACHINES = {"iPhone": "iPhone", "iPad": "iPad", "Android": "Android", "Windows": "Windows", "Macintosh": "Mac or iPad", "CrOS": "Chromebook", "Linux": "Linux"}
 
 
 class UserError(Exception):
@@ -228,6 +233,16 @@ class AdGuard:
                 "safe_search": self.call("safesearch/status")}
 
 
+def private(path: Path, how: int) -> int:
+    """Open a file next to the state to write to it: `how` is os.O_TRUNC or os.O_APPEND. Never
+    through a link, which root would follow to any file."""
+    f = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | how, 0o600)
+    if os.geteuid() == 0:  # `service adguard-profiles password`; the app must still be able to use it
+        owner = path.parent.stat()
+        os.fchown(f, owner.st_uid, owner.st_gid)
+    return f
+
+
 def clean_name(value: object) -> str:
     name = " ".join(str(value or "").split())
     if not 1 <= len(name) <= 40:
@@ -253,8 +268,10 @@ class Modes:
         self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
                       "schedule": [], "managed": [], "tags": {}, "rules": [], "sessions": {},
                       "password": None, "note": None, "own": copy.deepcopy(library.EMPTY),
-                      "kept": {kind: [] for kind in library.KINDS}}  # see library.keep()
+                      "kept": {kind: [] for kind in library.KINDS},  # see library.keep()
+                      "seen": {}}  # what AdGuard was set to, and the version of this app: see look_at_adguard()
         self.stored = copy.deepcopy(self.state)  # what the file holds
+        self.history = history.History(config.state_file.with_name("history.jsonl"), private)
         if config.state_file.exists():
             self.state.update(json.loads(config.state_file.read_text()))
             self.stored = copy.deepcopy(self.state)
@@ -296,11 +313,21 @@ class Modes:
 
     # Storage
 
-    def save(self) -> None:
+    def save(self, causes: dict[str, str] | None = None) -> None:
+        """`causes` has where some changes come from, by the keys of history.compare()."""
         if self.state == self.stored:
             return  # flash memory wears out
         self.write(self.state)
-        self.stored = copy.deepcopy(self.state)
+        before, self.stored = self.stored, copy.deepcopy(self.state)
+        self.history.add([(about, what, (causes or {}).get(key, BY.get()))
+                          for about, what, key in history.compare(before, self.stored, self.names)])
+
+    def names(self, state: dict, kind: str) -> dict[str, str]:
+        """What the profiles or services in a state are called."""
+        if kind == "adguard":
+            return {i: s["name"] for i, s in (self.services or {}).items()}
+        built_in = self.built_in.by_id if kind == "profiles" else getattr(self.built_in, kind)
+        return {i: s.name for i, s in built_in.items()} | {s["id"]: s["name"] for s in state["own"][kind]}
 
     def announce(self, names: set[str]) -> None:
         """Note clients before adding them to AdGuard. Otherwise, after a crash or a
@@ -313,10 +340,7 @@ class Modes:
     def write(self, state: dict) -> None:
         path = self.config.state_file
         temporary = path.with_suffix(".new")
-        with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-            if os.geteuid() == 0:  # `service adguard-profiles password`; the app must still be able to read it
-                owner = path.parent.stat()
-                os.fchown(f.fileno(), owner.st_uid, owner.st_gid)
+        with open(private(temporary, os.O_TRUNC), "w") as f:
             json.dump(state, f, indent=1)
             f.flush()
             os.fsync(f.fileno())
@@ -575,8 +599,7 @@ class Modes:
         upstream = [u for u in call("dns_info")["upstream_dns"] if not u.startswith("[/")]  # those are for some names only
         known = next(((name, blocks) for name, (blocks, servers) in UPSTREAMS.items()
                       if upstream and set(upstream) <= servers), None)
-        ours = {*self.state["rules"], RULES_START, RULES_END}
-        own_rules = [r for r in lists["user_rules"] or [] if r and r not in ours and not r.startswith(("!", "#"))]
+        own_rules = self.own_rules(lists)
         # AdGuard answers these before it looks at a profile's rules. "A", "AAAA" and the name itself stand for the real answer, which it does check.
         rewrites = [w for w in call("rewrite/list") or [] if w["enabled"] and w["answer"] not in ("A", "AAAA", "0.0.0.0", "::", w["domain"])] \
             if call("rewrite/settings")["enabled"] else []
@@ -609,23 +632,40 @@ class Modes:
             "services": named(services["ids"] or []), "services_pause": len(services["schedule"]) > 1,
             "upstream": {"name": known[0] if known else ", ".join(upstream), "blocks": known and known[1]}}
 
+    def own_rules(self, filtering: dict) -> list[str]:
+        """AdGuard's custom rules that are not from this app."""
+        ours = {*self.state["rules"], RULES_START, RULES_END}
+        return [r for r in filtering["user_rules"] or [] if r and r not in ours and not r.startswith(("!", "#"))]
+
     def adguard_problems(self) -> dict[str, str]:
         """Reasons why AdGuard would not do what the profiles say."""
-        problems = {}
-        self.look_at_protection()
+        problems, filtering = {}, self.adguard.call("filtering/status")
+        self.look_at_adguard(filtering)
         if not self.protection["on"]:
             problems["protection"] = PROTECTION_OFF
-        elif not self.adguard.call("filtering/status")["enabled"]:
+        elif not filtering["enabled"]:
             problems["filtering"] = ("AdGuard's filtering is switched off, so no list and no profile's own rule works. "
                                      "In AdGuard, open Settings > General settings and switch on the blocking with filters.")
         if unknown := {s for p in self.profiles.values() for s in p.block_services} - (self.services or {}).keys():
             problems["services"] = f"AdGuard knows no service called {', '.join(sorted(unknown))}, so no profile blocks it"
         return problems
 
+    def look_at_adguard(self, filtering: dict) -> None:
+        """Remember what AdGuard is set to, so that the history can say what is changed on its own pages."""
+        house, services = self.adguard.house(), self.adguard.call("blocked_services/get")["ids"] or []
+        self.look_at_protection()
+        updates, search = self.updates(), house["safe_search"]
+        self.state["seen"] |= {
+            "filtering": filtering["enabled"], "adult": house["adult"], "malware": house["malware"], "services": sorted(services),
+            "safe_search": sorted(k for k, on in search.items() if on and k != "enabled") if search["enabled"] else [],
+            "lists": [f["name"] for part in ("filters", "whitelist_filters") for f in filtering[part] or [] if f["enabled"]],
+            "rules": self.own_rules(filtering), "version": updates and updates["installed"]["number"]}
+
     def look_at_protection(self) -> None:
         status = self.adguard.call("status")
         rest = status["protection_disabled_duration"] / 1000
         self.protection = {"on": status["protection_enabled"], "until": int(time.time() + rest) if rest else None}
+        self.state["seen"]["protection"] = self.protection["on"]
 
     def set_protection(self, on: bool, minutes: object) -> None:
         """AdGuard's main switch, the same as on its own page. AdGuard itself
@@ -643,6 +683,8 @@ class Modes:
                 self.problems.pop("protection", None)
                 if not self.protection["on"]:
                     self.problems["protection"] = PROTECTION_OFF
+                with contextlib.suppress(OSError):  # only the history needs it
+                    self.save()
 
     # Profiles and services
 
@@ -761,6 +803,8 @@ class Modes:
             moved = self.look_at_network()
             timed = self.entries()
             due = [d for d in timed if d["until"] and d["until"] <= now]
+            causes = {d["mac"]: "Timer" for d in due} | dict.fromkeys(("filtering", "adult", "malware", "services", "safe_search", "lists", "rules"), "In AdGuard")
+            causes |= {"version": "Update", "protection": "Timer" if (self.protection or {}).get("until") else "In AdGuard"}
             for device in due:
                 device.update(mode=device["then"], until=None, then=None)
             for device in timed:
@@ -769,6 +813,9 @@ class Modes:
                     if at > device["since"]:
                         mode, resume = step(device["then"] or device["mode"], device["resume"], change)
                         device.update(mode=mode, resume=resume, until=None, then=None, since=int(now))
+                        clock = time.localtime(at)
+                        own = any(c["at"] == clock.tm_hour * 60 + clock.tm_min for c in device["schedule"])
+                        causes[device["mac"]] = "Its own schedule" if own else "House schedule"
                         due.append(device)
             if not due and not full and not moved:
                 return
@@ -784,7 +831,7 @@ class Modes:
                 print(f"clock: {exc!r}", file=sys.stderr, flush=True)
                 problems["app"] = f"Something in this app went wrong: {exc!r}. AdGuard keeps the last profiles."
             try:
-                self.save()
+                self.save(causes)
             except OSError as exc:
                 problems["disk"] = (f"The app cannot save anything: {exc.strerror}. No profile can be switched until it can. If the router's "
                                     "storage is full, shorten the query log in AdGuard: Settings > General settings.")
@@ -1068,6 +1115,16 @@ class Modes:
 
     # What the pages show
 
+    def source(self, ip: str, browser: str) -> str:
+        """Where a change made from this address comes from. Everyone has the same
+        password, so the device is the nearest there is to a name."""
+        with self.lock:
+            mac = self.mac_of(ip)
+            device = self.device(mac)
+            name = device["name"] if device else self.hosts.get(mac, {}).get("name")
+        machine = next((is_ for says, is_ in MACHINES.items() if says in browser), "")
+        return f"From {name}" if name else f"From {ip}" + (f" ({machine})" if machine else "")
+
     def view(self) -> dict:
         updates = self.updates()
         with self.lock:
@@ -1087,6 +1144,7 @@ class Modes:
                     "clock": time.localtime().tm_hour * 60 + time.localtime().tm_min, "strangers": strangers,
                     "pairing": pairing, "problems": list(self.problems.values()),
                     "setup_url": f"http://{self.config.lan.ip}:{self.config.port}/setup", "protection": self.protection,
+                    "changed": self.history.entries[-1:],
                     "installed": updates and {**updates["installed"], "newer": len(updates["newer"])}}
 
     def device_view(self, ip: str) -> dict:
@@ -1183,6 +1241,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/updates":
             self.need_login()
             self.reply({"updates": self.modes.updates()})
+        elif path == "/api/history":
+            self.need_login()
+            self.reply({"history": self.modes.history.entries[::-1]})
         elif path == "/api/library":
             self.need_login()
             self.reply(self.modes.show_library())
@@ -1209,6 +1270,7 @@ class Handler(BaseHTTPRequestHandler):
         data = self.body()
         if not isinstance(data, dict):
             raise UserError("send a JSON object")
+        BY.set(modes.source(ip, self.headers.get("User-Agent", "")))
         if self.path == "/api/login":
             return self.reply_logged_in(modes.log_in(ip, data.get("password")))
         if self.path == "/api/claim":
@@ -1326,6 +1388,7 @@ def main() -> int:
         raise SystemExit(str(exc)) from exc
     modes = Handler.modes = Modes(config, AdGuard(config), catalog)
     if sys.argv[1:] == ["forget-password"]:
+        BY.set("On the router")
         modes.forget_password()
         return 0
     if sys.argv[1:]:

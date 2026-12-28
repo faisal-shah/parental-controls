@@ -249,6 +249,9 @@ def run(server: agh.TestAGH, app: App) -> None:
     expect(server, "the laptop, inside a period of its own", LAPTOP[1], "adguard")
     expect(server, "the phone, which does not follow schedules", PHONE[1], "study")
     expect(server, "a device nobody set up, by its own schedule", "127.0.1.77", "adguard-off")
+    causes = {(tuple(e["about"]), e["by"]) for e in app.call("/api/history")[1]["history"] if " → " in e["what"]}
+    check("the history says which were by timer and by schedule", {(("Blue iPad",), "Timer"), (("Blue iPad",), "House schedule"),
+          (("Everything else",), "Its own schedule")} <= causes, causes)
     after = app.call("/api/state")[1]["devices"][0]["next"]
     check("after the period comes the mode from before it", after["mode"] == "study", after)
     mode_all("study", ipad, others)
@@ -994,6 +997,143 @@ def own_library(server: agh.TestAGH, app: App) -> dict:
     return saved
 
 
+def history(server: agh.TestAGH, app: App) -> None:
+    """The log of what was changed, when, and from where."""
+    print("History")
+    file, state = app.state / "history.jsonl", app.state / "state.json"
+    app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
+
+    def log() -> list[tuple]:
+        return [(", ".join(e["about"]), e["what"], e["by"]) for e in app.call("/api/history")[1]["history"]]
+
+    def restart(before: object = lambda: None) -> None:
+        """Its first round comes at once, and looks at AdGuard."""
+        app.stop()
+        before()
+        app.start()
+        time.sleep(FIRST_ROUND)
+
+    def did(what: str, path: str, body: dict, *want: tuple, **more: object) -> None:
+        before = len(log())
+        said = app.call(path, body, **more)
+        now = log()
+        got = now[:len(now) - before] if len(now) < 500 else now[:len(want)]
+        check(what, said[0] == 200 and got == list(want), (said[0], got))
+
+    restart(lambda: file.unlink(missing_ok=True))
+    check("not without logging in", app.call("/api/history", headers={"Cookie": ""})[0] == 401)
+    check("a start changes nothing", log() == [], log())
+    ip = "From 127.0.0.9"
+    for mac, name in ((LAPTOP[0], "Laptop"), (IPAD[0], "Blue iPad")):
+        app.call("/api/devices/put", {"mac": mac, "name": name})
+    app.call("/api/modes", {"changes": [{"mac": m, "mode": "adguard"} for m in (IPAD[0], LAPTOP[0], "others")]})
+    app.call("/api/schedule", {"mac": "all", "changes": []})
+    devices = app.call("/api/state")[1]["devices"]
+    check("the devices that this needs", [d["name"] for d in devices] == ["Laptop", "Blue iPad"], devices)
+    restart(lambda: file.unlink(missing_ok=True))
+
+    both = [{"mac": IPAD[0], "mode": "study"}, {"mac": LAPTOP[0], "mode": "study"}]
+    did("several devices at once are one entry", "/api/modes", {"changes": both}, ("Laptop, Blue iPad", "AdGuard → Study", ip))
+    did("the same again is none", "/api/modes", {"changes": both})
+    did("a device of the network is named", "/api/modes", {"changes": [{"mac": LAPTOP[0], "mode": "adguard"}]},
+        ("Laptop", "Study → AdGuard", "From Blue iPad"), source=IPAD[1])
+    did("one that is not set up too", "/api/modes", {"changes": [{"mac": LAPTOP[0], "mode": "study"}]},
+        ("Laptop", "AdGuard → Study", "From Pixel"), source=PHONE[1])
+    did("another by its address and kind", "/api/modes", {"changes": [{"mac": LAPTOP[0], "mode": "adguard"}]},
+        ("Laptop", "Study → AdGuard", f"{ip} (iPhone)"), headers={"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)"})
+    until = int(time.time()) + 3
+    did("a timer", "/api/modes", {"changes": [{"mac": LAPTOP[0], "mode": "adguard-off", "until": until}]},
+        ("Laptop", f"AdGuard → AdGuard off until {{t:{until}}}, then AdGuard", ip))
+    time.sleep(5)
+    check("and its end", log()[0] == ("Laptop", "AdGuard off → AdGuard", "Timer"), log()[0])
+    before = log()
+    check("a refused change is none", app.call("/api/modes", {"changes": [{"mac": LAPTOP[0], "mode": "party"}]})[0] == 400 and log() == before)
+    plan = [{"at": 1020, "mode": "study"}, {"at": 1080, "mode": None}]
+    did("the house schedule", "/api/schedule", {"mac": "all", "changes": plan}, ("House schedule", "nothing → Study {m:1020}–{m:1080}", ip))
+    did("a device's own", "/api/schedule", {"mac": LAPTOP[0], "follows": True, "changes": [{"at": 0, "mode": "study"}]},
+        ("Laptop", "Own schedule: nothing → Study all day", ip))
+    did("one that is switched off", "/api/schedule", {"mac": LAPTOP[0], "follows": False, "changes": []},
+        ("Laptop", "Its schedule is off", ip), ("Laptop", "Own schedule: Study all day → nothing", ip))
+    did("all schedules", "/api/schedules", {"on": False}, ("Schedules", "Switched off", ip))
+    app.call("/api/schedules", {"on": True})
+    app.call("/api/schedule", {"mac": LAPTOP[0], "follows": True, "changes": []})
+    did("a new device", "/api/devices/put", {"mac": PHONE[0], "name": "Phone", "mode": "study"}, ("Phone", "Device added, on Study", ip))
+    did("a new name", "/api/devices/put", {"mac": PHONE[0], "name": "Pixel"}, ("Pixel", "Renamed from Phone", ip))
+
+    did("a service", "/api/library/service", {"kind": "allowed", "name": "Log school", "domains": ["a.example", "b.example"]},
+        ("Log school", "Allowed service added: a.example, b.example", ip))
+    key = next(s["id"] for s in app.call("/api/library")[1]["allowed"] if s["name"] == "Log school")
+    did("its domains and name", "/api/library/service", {"kind": "allowed", "id": key, "name": "Log class", "domains": ["b.example", "c.example"]},
+        ("Log class", "Allowed service: renamed from Log school; domains added: c.example; domains removed: a.example", ip))
+    made = {"name": "Log study", "says": "", "color": "#2f6fdb", "picture": None, "only": [key], "blocks": [], "block_services": [], "layer": LAYER}
+    did("a profile", "/api/library/profile", made, ("Log study", "Profile added", ip))
+    mine = next(p["id"] for p in app.call("/api/library")[1]["profiles"] if p["name"] == "Log study")
+    did("what it does", "/api/library/profile", {**made, "id": mine, "only": [key, "wikipedia"], "block_services": ["reddit"], "layer": LAYER | {"services": False}},
+        ("Log study", "Profile: allowed services added: Wikipedia; blocked services added: Reddit; Services blocked for every device off", ip))
+    app.call("/api/modes", {"changes": [{"mac": PHONE[0], "mode": mine}]})
+    did("one in use that is deleted, and what follows", "/api/library/remove", {"kind": "profiles", "id": mine, "instead": "adguard"},
+        ("Log study", "Profile deleted", ip), ("Pixel", "Log study → AdGuard", ip))
+    did("a service that is deleted", "/api/library/remove", {"kind": "allowed", "id": key}, ("Log class", "Allowed service deleted", ip))
+    did("a device that is removed", "/api/devices/remove", {"mac": PHONE[0]}, ("Pixel", "Device removed", ip))
+    did("AdGuard's switch, used here", "/api/protection", {"on": False}, ("AdGuard", "Protection off", ip))
+    did("and back", "/api/protection", {"on": True}, ("AdGuard", "Protection on", ip))
+    did("a login", "/api/login", {"password": PASSWORD}, ("This app", "Logged in", ip))
+    did("a password", "/api/password", {"password": PASSWORD, "new": PASSWORD + "2"}, ("Password", "Changed", ip))
+    app.call("/api/password", {"password": PASSWORD + "2", "new": PASSWORD})
+    check("no password or session is in it", PASSWORD not in file.read_text() and app.cookie.split("=")[1] not in file.read_text())
+
+    house, rules = server.api("blocked_services/get"), server.api("filtering/status")["user_rules"]
+    before, more = log(), next(i for i in ("reddit", "discord", "tiktok", "twitch") if i not in house["ids"])
+
+    def elsewhere() -> None:
+        server.api("blocked_services/update", house | {"ids": [*house["ids"], more]}, "PUT")
+        server.api("filtering/set_rules", {"rules": [*rules, "@@||log.example^"]})
+        server.api("safebrowsing/enable", {})
+        server.api("protection", {"enabled": False})
+
+    was_safe = server.api("safebrowsing/status")["enabled"]
+    restart(elsewhere)
+    now = log()
+    seen = {(what, by) for about, what, by in now[:len(now) - len(before)] if about == "AdGuard"}
+    want = {"Protection off", "Custom rules added: @@||log.example^", f"Blocked services added: {more.title()}", *([] if was_safe else ["Safe browsing on"])}
+    check("what is changed on AdGuard's own pages", {(w.lower(), by) for w, by in seen} == {(w.lower(), "In AdGuard") for w in want}, seen)
+    server.api("blocked_services/update", house, "PUT")
+    server.api("filtering/set_rules", {"rules": rules})
+    server.api("protection", {"enabled": True})
+    if not was_safe:
+        server.api("safebrowsing/disable", {})
+    restart()
+
+    def forget() -> None:
+        old = json.loads(state.read_text())
+        del old["seen"]
+        state.write_text(json.dumps(old))
+
+    before = log()
+    restart(forget)
+    check("the first look at AdGuard, after an update, is no change", log() == before, log()[:3])
+    switch = lambda mode: app.call("/api/modes", {"changes": [{"mac": LAPTOP[0], "mode": mode}]})[0]
+    restart(lambda: file.write_text(file.read_text() + '{"at": 17, "abo'))
+    check("a line cut short by a power failure is left out", log() == before, log()[:3])
+    check("and does not spoil the next", switch("study") == 200 and [json.loads(line) for line in file.read_text().splitlines()][-1]["what"] == "AdGuard → Study")
+    restart(lambda: file.write_text("".join(json.dumps({"at": i, "about": ["Old"], "what": str(i), "by": ""}) + "\n" for i in range(600))))
+    switch("adguard")
+    kept = [json.loads(line) for line in file.read_text().splitlines()]
+    check("only the last 500 stay, also in the file", len(log()) == len(kept) == 500 and kept[0]["what"] == "101" and kept[-1]["about"] == ["Laptop"], (len(log()), len(kept), kept[0]))
+    size, other = file.stat().st_size, app.state / "other"
+    switch("study")
+    check("one more is only added to the file", 0 < file.stat().st_size - size < 200 and file.stat().st_mode & 0o777 == 0o600, file.stat())
+    other.write_text("safe")
+    file.unlink()
+    file.symlink_to(other)
+    check("a link is not followed, and the change is made all the same", switch("adguard") == 200 and other.read_text() == "safe"
+          and app.call("/api/state")[1]["devices"][0]["mode"] == "adguard")
+    file.unlink()
+    app.call("/api/schedule", {"mac": "all", "changes": []})
+    for mac in (IPAD[0], LAPTOP[0]):
+        app.call("/api/devices/remove", {"mac": mac})
+
+
 def use_profiles(app: App, data: dict) -> None:
     app.profiles = app.state / "profiles.json"
     app.profiles.write_text(json.dumps(data))
@@ -1422,6 +1562,34 @@ def shots(app: App, folder: Path, status: dict) -> None:
         shot("phone-device")
         page.click("[data-close]")
         library_shots(app, folder, page, shot)
+        page.route("**/api/history", lambda route: (page.wait_for_timeout(1200), route.continue_()))
+        page.click("#to-history")
+        page.wait_for_selector("#history .wait")
+        shot("history-loading")
+        check("while it loads it says only that", page.inner_text("#history").split() == ["History", "Loading"], page.inner_text("#history"))
+        page.wait_for_selector("#history .rows")
+        page.unroute("**/api/history")
+        shot("history")
+        app.call("/api/schedules", {"on": False})
+        page.wait_for_selector("#history li:first-child:has-text('Schedules')", timeout=15000)
+        check("a change made meanwhile shows up", True)
+        app.call("/api/schedules", {"on": True})
+        text = page.inner_text("#history")
+        check("times are written out", "{" not in text and re.search(r"\d:\d\d [AP]M–", text), text[:300])
+        page.emulate_media(color_scheme="dark")
+        page.set_viewport_size({"width": 320, "height": 640})
+        shot("history-small-dark")
+        page.set_viewport_size({"width": 1280, "height": 860})
+        shot("history-computer")
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.emulate_media(color_scheme="light")
+        page.go_back()
+        page.wait_for_selector("#home:not([hidden])")
+        check("the phone's Back leaves it", page.locator("#history").is_hidden())
+        page.goto(f"http://127.0.0.1:{app.port}/#history")
+        page.wait_for_selector("#history .rows")
+        page.click("#leave-history")
+        page.wait_for_selector("#home:not([hidden])")
         page.click(".device[data-mode=adguard-off] select")
         page.evaluate("document.querySelector('.device').dataset.old = 1; state.strangers = [{mac: '5c:00:00:00:00:09', name: 'New one', ip: ''}]; draw()")
         check("a list that is open is not drawn again", page.locator("[data-old]").count() == 1)
@@ -1461,6 +1629,9 @@ def shots(app: App, folder: Path, status: dict) -> None:
         shot("computer-home")
         page.set_viewport_size({"width": 320, "height": 640})
         shot("small-home")
+        check("the title stays clear of the buttons", page.evaluate("""() => { const text = document.createRange();
+            text.selectNodeContents(document.querySelector("#home h1"));
+            return text.getBoundingClientRect().right <= document.getElementById("to-history").getBoundingClientRect().left }"""))
         small = [b.evaluate("e => e.getBoundingClientRect().height") for b in page.locator("#app button:visible, #app select:visible").all()]
         check("every button is at least 44 px high", min(small) >= 44, min(small))
         page.set_viewport_size({"width": 390, "height": 844})
@@ -1490,6 +1661,7 @@ def main() -> int:
             round_four(server, app)
             status = updates(app)
             own_library(server, app)
+            history(server, app)
             if args.shots:
                 shots(app, args.shots, status)
             other_profiles(server, app)

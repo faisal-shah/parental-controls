@@ -40,6 +40,7 @@ input,select{width:100%;min-height:52px;padding:0 16px;border:2px solid var(--li
 #app{max-width:1180px;margin:auto;padding:max(14px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) calc(104px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
 header{display:flex;align-items:center;gap:12px;padding:8px 0 16px}
 header h1{flex:1}
+@media (max-width:359px){#home h1{font-size:27px}}
 #add-top{display:none}
 #problems p,#sheet .warn{background:var(--warn);border-radius:16px;padding:12px 16px;margin-bottom:10px}
 
@@ -161,6 +162,15 @@ footer{display:grid;justify-items:center;gap:6px;margin-top:28px}
 .sites summary::after{content:"";width:8px;height:8px;margin:0 6px 4px 2px;border:solid currentColor;border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
 .sites [open] summary::after{transform:rotate(225deg);margin-bottom:-4px}
 .sites p{margin:0 0 12px;color:var(--soft);font-size:15px;overflow-wrap:anywhere}
+
+/* What was changed: history.js */
+.round svg.lines-only{width:26px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+#history{max-width:760px}
+#history section{margin-bottom:24px}
+#history h2{font-size:20px;font-weight:900}
+#history .rows li{align-items:baseline}
+#history time{width:74px;flex:none;font-size:14px;font-weight:700;color:var(--soft);font-variant-numeric:tabular-nums}
+#history p{overflow-wrap:anywhere}
 
 /* Profiles and services: library.js */
 #library .tab{display:grid;gap:22px;margin-top:18px;max-width:760px}

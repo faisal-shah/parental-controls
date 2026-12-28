@@ -1,8 +1,7 @@
 "use strict";
 // Profiles, and the services they allow or block: seeing, making and changing them.
-// Its page is the address with #profiles, so that the phone's Back leaves it.
 
-let lib = null, tab = "profiles", cameFromHome = false;
+let lib = null, tab = "profiles";
 
 const COLORS = ["#17594a", "#2f6fdb", "#5b3fa8", "#a83279", "#c4452d", "#1d2b53", "#ffc533", "#ff8767", "#7fd1c7", "#a9cf54", "#f2a7c3", "#c9ced1"];
 const GROUPS = {ai: "AI", cdn: "Content networks", dating: "Dating", gambling: "Gambling", gaming: "Games", hosting: "Hosting", messenger: "Messengers",
@@ -16,30 +15,7 @@ const names = list => list.length < 2 ? list.join("") : `${list.slice(0, -1).joi
 const domainCount = n => plural(n, "domain");
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-// Going there and back
-
-const inLibrary = () => location.hash === "#profiles";
-
-function route() {
-  if (!state) return;
-  if (inLibrary() === !$("library").hidden) return;
-  if (!inLibrary() && open?.dirty?.()) {  // the phone's Back, with something not saved
-    history.forward();
-    return leave();
-  }
-  if ($("sheet").open) closeSheet();
-  $("home").hidden = inLibrary();
-  $("library").hidden = !inLibrary();
-  scrollTo(0, 0);
-  if (inLibrary()) loadLibrary();
-  else cameFromHome = false;
-}
-window.addEventListener("hashchange", route);
-function goHome() {
-  if (cameFromHome) return history.back();
-  history.replaceState(null, "", location.pathname);  // opened here, or loaded again
-  route();
-}
+PAGES.profiles = {box: $("library"), load: loadLibrary};
 
 async function loadLibrary() {
   drawLibrary();

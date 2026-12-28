@@ -51,6 +51,8 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - The app is used mostly on phones: check 320 and 390 px, light and dark.
 - There may be many profiles: choose one from a list (`chooser()` in `app.js`), never from
   a button for each.
+- What a person can change goes into the history: `compare()` in `app/history.py` finds it
+  from the state, so add new fields there.
 - Every button shows its new state at once, that it is at work until the answer is
   there, and goes back with a reason if it fails: `api()` in `app.js` does this for
   each tap. A page that waits for its first data says so.

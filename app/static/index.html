@@ -28,6 +28,7 @@
 <div id="home">
   <header>
     <h1>AdGuard Profiles</h1>
+    <button id="to-history" class="round" aria-label="History" title="History"><svg class="lines-only" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.6-5.7M4 4.5v4h4M12 8v4.3l3 1.8"/></svg></button>
     <button id="to-library" class="plain">Profiles</button>
     <button id="add-top" class="main">Add a device</button>
   </header>
@@ -43,6 +44,7 @@
   <div class="bar"><button id="add-bottom" class="main">Add a device</button></div>
 </div>
 <div id="library" hidden></div>
+<div id="history" hidden></div>
 </div>
 
 <dialog id="sheet" aria-labelledby="sheet-title"><div id="sheet-body"></div></dialog>
@@ -51,5 +53,6 @@
 <script src="qr.js"></script>
 <script src="app.js"></script>
 <script src="library.js"></script>
+<script src="history.js"></script>
 </body>
 </html>

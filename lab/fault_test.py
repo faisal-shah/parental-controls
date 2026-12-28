@@ -186,6 +186,10 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
         """What must be as before when the person is told that it failed."""
         return json.loads(json.dumps([[(d["name"], d["mode"]) for d in m.entries()], m.state["schedule"], m.state["own"]]))
 
+    def noted(m: server.Modes) -> list:
+        """The history, but for what AdGuard is set to: that may change although no answer comes."""
+        return [e for e in m.history.entries if e["about"] != ["AdGuard"]]
+
     def start(what: str, first: list) -> tuple[server.Modes, Broken, set[str]]:
         clock[0], number = NOON, itertools.count(1)
         library.new_id = lambda: f"own-{next(number)}"
@@ -196,7 +200,8 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
         foreign = {"Old"} if "clashes" in what else set()
         for name in foreign:
             test.api("clients/add", OTHER | {"name": name, "ids": [PHONE, "02:aa:aa:aa:aa:aa"]})
-        (folder / "state.json").unlink(missing_ok=True)
+        for name in ("state.json", "history.jsonl"):
+            (folder / name).unlink(missing_ok=True)
         adguard = Broken(config(test, folder))
         modes = server.Modes(config(test, folder), adguard, catalog)
         move(modes, **HOSTS)
@@ -224,7 +229,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
             reached = False
             for kind, restart in itertools.product(("never arrives", "answer lost", "AdGuard stays away", "cannot save"), (False, True)):
                 modes, adguard, foreign = start(what, first)
-                before = kept(modes)
+                before, told = kept(modes), noted(modes)
                 saves, write = 0, modes.write
 
                 def failing_write(state: dict, at: int = step, write: object = write) -> None:
@@ -258,6 +263,8 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
                 elif not (bad := shown_and_there(again, foreign)) and refused and len(steps) == 1 and not moves \
                         and kept(again) != before:
                     bad = f"refused, but {kept(again)}"
+                elif refused and len(steps) == 1 and not moves and noted(again) != told:
+                    bad = f"refused, but the history has {noted(again)[-2:]}"
                 if bad:
                     bad = f"step {step}, {kind}{', then a restart' * restart}: {bad}"
                     break
@@ -302,7 +309,7 @@ def days(seed: int) -> None:
             conf = server.Config("", "", "", LAN, "x" * 8, Path(folder, "m.json"), 80, profiles.FILE, nowhere, nowhere, nowhere, nowhere)
             for run in range(400):
                 modes = server.Modes(conf, Nothing(), profiles.Profiles.load())
-                modes.sync = modes.save = lambda: None
+                modes.sync = modes.save = lambda *_: None
                 modes.adguard_problems = modes.read_network = dict
                 device = server.new_entry(IPAD, "iPad", "adguard")
                 modes.state["devices"] = [device]

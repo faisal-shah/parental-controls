@@ -78,6 +78,37 @@ async function api(path, body) {
   }
 }
 
+// The other pages. Each has an address of its own, after #, so that the phone's Back leaves it.
+
+const PAGES = {};  // address -> {box, load}: the element, and what fills it
+let cameFromHome = false;
+const page = () => PAGES[location.hash.slice(1)];
+
+function route() {
+  if (!state) return;
+  const to = page(), boxes = [$("home"), ...Object.values(PAGES).map(p => p.box)], shown = to ? to.box : $("home");
+  if (!shown.hidden) return;
+  if (open?.dirty?.()) {  // the phone's Back, with something not saved
+    history.forward();
+    return leave();
+  }
+  if ($("sheet").open) closeSheet();
+  boxes.forEach(box => { box.hidden = box !== shown; });
+  scrollTo(0, 0);
+  if (to) to.load();
+  else cameFromHome = false;
+}
+window.addEventListener("hashchange", route);
+function goTo(address) {
+  cameFromHome = true;
+  location.hash = address;
+}
+function goHome() {
+  if (cameFromHome) return history.back();
+  history.replaceState(null, "", location.pathname);  // opened here, or loaded again
+  route();
+}
+
 // Words
 
 function clockTime(seconds) {
@@ -185,6 +216,7 @@ function show(next) {
   draw();
   if (first) route();
   open?.update?.();
+  page()?.update?.();
 }
 
 function toast(text, label, action) {
@@ -430,7 +462,8 @@ document.addEventListener("click", e => {
   else if (edit) deviceSheet(find(edit));
   else if (stranger) deviceSheet(state.strangers.find(d => d.mac === stranger));
   else if (b.id === "add-top" || b.id === "add-bottom" || "add" in b.dataset) pairSheet();
-  else if (b.id === "to-library") { cameFromHome = true; location.hash = "profiles"; }
+  else if (b.id === "to-library") goTo("profiles");
+  else if (b.id === "to-history") goTo("history");
   else if (b.id === "about") updateSheet();
   else if (b.id === "change-password") passwordSheet();
   else if (b.id === "log-out") api("logout", {}).catch(() => {}).then(askLogin);

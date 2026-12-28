@@ -12,8 +12,9 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `server.py` | The server, and the logic for devices, timers, schedules and pairing |
 | `profiles.py` | Reads and checks `profiles.json` and `sites/`, and builds AdGuard's rules |
 | `library.py` | Profiles and services made in the app: checking, changing, saving to a file and restoring |
+| `history.py` | What was changed, when and from where |
 | `static/index.html`, `app.js` | The parent's page: devices, timers, schedules, updates |
-| `static/library.js` | Its *Profiles* page |
+| `static/library.js`, `history.js` | Its *Profiles* and *History* pages |
 | `static/setup.html`, `setup.js` | The page a child's device opens |
 | `static/profile.js`, `app.css`, `pictures/` | How a profile looks, for both |
 | `static/qr.js` | The QR code to add a device |
@@ -114,6 +115,23 @@ Every 30 seconds the app repairs its rules and clients if they were changed.
 *Profiles* in the app shows each profile's effect, with AdGuard's settings at
 that moment where the profile follows them, and makes and changes your own:
 [docs/profiles.md](../docs/profiles.md#your-own-in-the-app).
+
+## History
+
+The clock icon at the top opens the last 500 changes: profiles switched, timers, schedules,
+devices, profiles and services, logins, the password and the version of the app.
+
+- **Where from**: the device's name if it is on the router's own network, else its address and
+  kind, such as `192.168.10.20 (iPhone)`. Everyone uses the same password, so there is no name
+  of a person. Otherwise it says *Timer*, *House schedule* or *Its own schedule*.
+- **Changes on AdGuard's own pages** appear as *In AdGuard*, within half a minute, without who
+  made them: protection, filtering, blocked services, parental control, safe browsing, safe
+  search, filter lists and custom rules. Those made while the app was stopped appear when it starts.
+- **Not in it**: other settings of AdGuard, such as its clients and DNS servers, and wrong passwords.
+- It is in `state/history.jsonl`, one line for each change, and in the router's backup.
+
+`compare()` in `history.py` finds the changes from the state before and after each save. A new
+field in the state that people change needs a line there.
 
 ## Which device is which
 
