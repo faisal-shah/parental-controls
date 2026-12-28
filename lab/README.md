@@ -54,14 +54,21 @@ Exit status is 0 when everything passed.
 ## On a router
 
 What only a real router can show: the services, the installation, and that each device
-reaches AdGuard with its own address. Push a branch, and on the router:
+reaches AdGuard with its own address. Push a branch and make a pre-release of it, which no
+other router is offered:
 
 ```sh
-touch /etc/config/adguard-profiles; uci set adguard-profiles.main=settings; uci set adguard-profiles.main.branch=NAME; uci commit adguard-profiles
-sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/NAME/app/install.sh)"
+gh release create app-NUMBER --prerelease --target "$(git rev-parse HEAD)" --title "What is new" --notes ""
 ```
 
-Then look at each of these, and set the branch back at the end:
+On the router, ask for those, and install it from the app's page or with the branch's `install.sh`:
+
+```sh
+touch /etc/config/adguard-profiles; uci set adguard-profiles.main=settings; uci set adguard-profiles.main.previews=1; uci commit adguard-profiles
+BRANCH=NAME sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/NAME/app/install.sh)"
+```
+
+Then look at each of these, and take `previews` out again at the end:
 
 | | |
 |---|---|

@@ -38,7 +38,8 @@ on the router, as the [main README](../README.md#2-the-app) says. Settings are i
 | `port` | 8080 |
 | `network` | `lan`: the OpenWrt network whose devices are filtered |
 | `profiles` | Your own `profiles.json`, for example `/opt/adguard-profiles/profiles.json`; the version's own if left out |
-| `repository`, `branch` | Where updates come from: `faisal-shah/parental-controls` and `main` |
+| `repository` | Where updates come from: `faisal-shah/parental-controls` |
+| `previews` | `1` to be offered releases too that GitHub marks as pre-release |
 
 | To | Run |
 |---|---|
@@ -64,8 +65,8 @@ change, with a button to install the newest. **Nothing is looked for or installe
 itself**: this is a router, so a person decides what new code it runs. Below it are
 the versions that ran here before, up to four, to go back to; that needs no internet.
 
-A version is a commit on the followed branch, and its number is its place in the
-history.
+A version is a [release on GitHub](https://github.com/faisal-shah/parental-controls/releases)
+with a tag such as `app-35`. What is pushed without one is not offered.
 
 ```mermaid
 sequenceDiagram
@@ -89,7 +90,7 @@ sequenceDiagram
 - **Going back** also brings back that version's `profiles.json`. Devices and
   schedules stay, and so do your own profiles and services. A version from before those
   existed keeps them but cannot use them: it puts devices on them on the default profile.
-- Whoever can push to that branch can write code that runs as root on this router
+- Whoever can make a release there can write code that runs as root on this router
   once it is installed. Protect that account, or follow a fork: `repository`.
 
 `logread -e python3` has the updater's log too.

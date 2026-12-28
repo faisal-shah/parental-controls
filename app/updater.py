@@ -10,10 +10,10 @@ What is found and done is in the status file, for the app.
     updater.py newest   for install.sh: install the newest version, or start it again
     updater.py ready    does this program work here? Asked of a new version
 
-A version is a commit on the followed branch of the repository on GitHub. Its
-number is its place in the branch's history. Each is unpacked into a folder of its
-own, and `current` is a link to the one that runs. The ones that ran before stay
-as they were, so going back needs no internet.
+A version is a release on GitHub with a tag such as app-35. It is known by its commit,
+and its time decides what is newer. Each is unpacked into a folder of its own, and
+`current` is a link to the one that runs. The ones that ran before stay as they were, so
+going back needs no internet.
 
 A note on disk says that an update is under way. If this program is stopped
 halfway, by a power cut for example, it is started again for the note and undoes
@@ -25,6 +25,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -45,12 +46,12 @@ STATE = HOME / "state/state.json"
 STATE_BEFORE = HOME / "state.json"
 REQUEST = Path("/var/run/adguard-profiles/request")
 LOCK = Path("/var/lock/adguard-profiles-update")
-REPOSITORY, BRANCH = "faisal-shah/parental-controls", "main"
-ABOUT = "version.json"  # in a version's folder: its hash, number, time and subject
+REPOSITORY = "faisal-shah/parental-controls"
+TAG = "app-"  # and the version's number
+ABOUT = "version.json"  # in a version's folder: its hash, number, time and what is new
 PARTS = ("app", "sites", "profiles.json")  # what the app needs of the repository
 SERVICES = ("adguard-profiles", "adguard-profiles-update")
 KEEP = 5  # versions, with the one that runs
-PAGE = 100  # commits that GitHub lists at once
 
 
 class UpdateError(Exception):
@@ -148,12 +149,12 @@ class Updater:
     def __init__(self, router: Router) -> None:
         self.router = router
         self.api = f"https://api.github.com/repos/{router.setting('repository', REPOSITORY)}"
-        self.branch = router.setting("branch", BRANCH)
+        self.previews = router.setting("previews", "0") == "1"  # releases that GitHub marks as such, to try them
         self.status = {"installed": None, "newer": [], "earlier": [], "checked": None, "doing": None,
-                       "result": None, "problem": None,
+                       "result": None,
                        "web": f"https://github.com/{router.setting('repository', REPOSITORY)}"}
         try:
-            self.status |= {k: v for k, v in json.loads(STATUS.read_text()).items() if k != "web"}
+            self.status |= {k: v for k, v in json.loads(STATUS.read_text()).items() if k in self.status and k != "web"}
         except FileNotFoundError:
             pass
         except (ValueError, AttributeError) as exc:
@@ -164,53 +165,50 @@ class Updater:
 
     # What there is
 
-    def commits(self) -> list[dict]:
-        """The branch's versions, newest first."""
-        found: list[dict] = []
-        with tempfile.TemporaryDirectory() as folder:
-            page = Path(folder, "page")
-            while len(found) % PAGE == 0:
-                self.router.fetch(f"{self.api}/commits?sha={self.branch}&per_page={PAGE}&page={len(found) // PAGE + 1}", page)
-                try:
-                    more = [{"hash": c["sha"], "at": int(datetime.fromisoformat(c["commit"]["committer"]["date"]).timestamp()),
-                             "says": c["commit"]["message"].partition("\n")[0]} for c in json.loads(page.read_text())]
-                except (ValueError, KeyError, TypeError) as exc:
-                    raise UpdateError(f"GitHub's list of versions is not as expected: {exc!r}") from exc
-                if not more:
-                    break
-                found += more
-        return [c | {"number": len(found) - i} for i, c in enumerate(found)]
+    def ask(self, what: str) -> list:
+        with tempfile.NamedTemporaryFile() as answer:
+            self.router.fetch(f"{self.api}/{what}", Path(answer.name))
+            return json.loads(Path(answer.name).read_text())
+
+    def releases(self) -> list[dict]:
+        """The app's versions, newest first. The repository has releases of other things too."""
+        try:
+            commits = {r["ref"].rpartition("/")[2]: r["object"]["sha"] for r in self.ask(f"git/matching-refs/tags/{TAG}") if r["object"]["type"] == "commit"}
+            found = [{"hash": commits[tag], "number": int(tag.removeprefix(TAG)), "says": r["name"] or tag,
+                      "at": int(datetime.fromisoformat(r["published_at"]).timestamp())}
+                     for r in self.ask("releases?per_page=100")
+                     if re.fullmatch(TAG + "[0-9]+", tag := r["tag_name"]) and tag in commits and (self.previews or not r["prerelease"])]
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise UpdateError(f"GitHub's list of versions is not as expected: {exc!r}") from exc
+        if not found:
+            raise UpdateError(f"{self.status['web']}/releases has no version of the app.")
+        return sorted(found, key=lambda r: r["at"], reverse=True)
 
     def check(self) -> list[dict]:
-        commits = self.commits()
+        found = self.releases()
         self.status["checked"] = int(time.time())
-        self.status["problem"] = None
-        if now := self.status["installed"]:
-            place = next((i for i, c in enumerate(commits) if c["hash"] == now["hash"]), None)
-            self.status["newer"] = commits[:place or 0]
-            if place is None:
-                self.status["problem"] = ("The version that runs is no longer on the branch that this app follows, so it finds no updates. "
-                                          "The app keeps working. app/install.sh installs the newest.")
-        return commits
+        self.status["newer"] = found
+        self.look()
+        return found
 
     def look(self) -> None:
         """Note what is on disk: the version that runs, and those to go back to."""
         now = CURRENT.resolve() if CURRENT.exists() else None
         here = {folder: json.loads((folder / ABOUT).read_text()) for folder in VERSIONS.iterdir() if (folder / ABOUT).exists()}
         self.status["installed"] = here.pop(now, None)
-        number = (self.status["installed"] or {}).get("number", 0)
-        self.status["earlier"] = sorted((c for c in here.values() if c["number"] < number), key=lambda c: c["number"], reverse=True)
-        self.status["newer"] = [c for c in self.status["newer"] if c["number"] > number]
+        runs = self.status["installed"] or {"hash": None, "at": 0}
+        self.status["earlier"] = sorted((v for v in here.values() if v["at"] < runs["at"]), key=lambda v: v["at"], reverse=True)
+        self.status["newer"] = [v for v in self.status["newer"] if v["at"] > runs["at"] and v["hash"] != runs["hash"]]
 
-    def unpack(self, commit: dict) -> Path:
-        folder = VERSIONS / commit["hash"]
+    def unpack(self, version: dict) -> Path:
+        folder = VERSIONS / version["hash"]
         if not folder.exists():
             partial = VERSIONS / "partial"
             shutil.rmtree(partial, ignore_errors=True)
             partial.mkdir(parents=True)
             with tempfile.TemporaryDirectory() as place:
                 archive = Path(place, "version.tar.gz")
-                self.router.fetch(f"{self.api}/tarball/{commit['hash']}", archive)
+                self.router.fetch(f"{self.api}/tarball/{version['hash']}", archive)
                 try:
                     with tarfile.open(archive) as tar:
                         for member in tar:
@@ -219,7 +217,7 @@ class Updater:
                                 tar.extract(member, partial, filter="data")
                 except (tarfile.TarError, EOFError) as exc:
                     raise UpdateError(f"What GitHub sent is damaged: {exc}") from exc
-            (partial / ABOUT).write_text(json.dumps(commit))
+            (partial / ABOUT).write_text(json.dumps(version))
             os.sync()
             partial.rename(folder)
         return folder
@@ -228,7 +226,7 @@ class Updater:
 
     def start(self, target: dict) -> None:
         now = self.status["installed"]
-        back = bool(now) and target["number"] < now["number"]
+        back = bool(now) and target["at"] < now["at"]
         self.status["doing"] = {"number": target["number"], "since": int(time.time())}
         self.save()
         folder = self.unpack(target)

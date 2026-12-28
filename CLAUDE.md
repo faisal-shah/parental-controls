@@ -44,8 +44,15 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - The router's flash memory wears out: write a file only when it has changed.
 - An older version may have to run on newer state (going back): add fields to
   `state.json` and the updater's status file, do not rename or remove them.
-- Every push to the followed branch is a release. Its commit subject is what
-  people read in the app.
+- The app and the recorder have releases of their own, and a push is neither. The next
+  number of the app is one more than the last; the recorder's is the one in `manifest.json`.
+  The title is what people read in the app. Make a release only when asked:
+
+  ```sh
+  gh release create app-NUMBER --target "$(git rev-parse HEAD)" --title "What is new" --notes ""
+  git archive --format=zip --prefix=site-recorder/ -o site-recorder-VERSION.zip HEAD:recorder/extension
+  gh release create recorder-VERSION site-recorder-VERSION.zip --latest=false --target "$(git rev-parse HEAD)" --title "Site Recorder VERSION" --notes ""
+  ```
 - The app uses the standard library only, of the packages that `app/install.sh` installs,
   and must run on Python 3.13.
 - The app is used mostly on phones: check 320 and 390 px, light and dark.

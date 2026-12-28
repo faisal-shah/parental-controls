@@ -41,11 +41,15 @@ class PowerCut(BaseException):
     pass
 
 
+def release(tag: str, day: int, preview: bool = False) -> dict:
+    return {"tag_name": tag, "name": f"What is new in {tag}", "published_at": f"2026-{1 + day // 28:02}-{1 + day % 28:02}T21:45:00Z", "prerelease": preview}
+
+
 class Fake(updater.Router):
     """GitHub, and what the router runs. A version's number is what is wrong with it."""
-    commits, cut_at, done = 6, None, 0
+    published, cut_at, done = 6, None, 0  # the versions up to this one are on GitHub
     broken: dict[int, str] = {}  # noqa: RUF012  number -> "settings", "start", "later" or "updater"
-    offline, waits = False, True
+    offline, waits, previews = False, True, "0"
 
     def __init__(self) -> None:
         self.runs: int | None = None
@@ -58,7 +62,7 @@ class Fake(updater.Router):
             raise PowerCut
 
     def setting(self, name: str, default: str) -> str:
-        return default
+        return self.previews if name == "previews" else default
 
     def number(self, folder: Path) -> int:
         return int((folder / "app/number").read_text())
@@ -77,10 +81,13 @@ class Fake(updater.Router):
                     entry.size = len(data)
                     tar.addfile(entry, io.BytesIO(data))
             return
-        page = int(url.rpartition("page=")[2])
-        numbers = range(self.commits, 0, -1)[(page - 1) * updater.PAGE:page * updater.PAGE]
-        to.write_text(json.dumps([{"sha": f"{n:040x}", "commit": {"message": f"feat: change {n}\n\nmore", "committer": {
-            "date": "2026-12-26T21:45:00Z"}}} for n in numbers]))
+        # Besides the versions: a tag that has no release yet, a preview, and a release of another thing
+        tags = [f"app-{n}" for n in (*range(1, self.published + 2), 90)]
+        if "/git/matching-refs/tags/app-" in url:
+            to.write_text(json.dumps([{"ref": f"refs/tags/{t}", "object": {"type": "commit", "sha": f"{int(t[4:]):040x}"}} for t in sorted(tags)]))
+        else:
+            assert "/releases?" in url, url
+            to.write_text(json.dumps([release("app-90", 90, True), release("recorder-9", 80), *(release(t, int(t[4:])) for t in tags[:-2])]))
 
     def accepts(self, folder: Path) -> None:
         self.step()
@@ -132,10 +139,10 @@ def fresh(at: int) -> Fake:
     updater.VERSIONS.mkdir(parents=True)
     updater.STATE.parent.mkdir()
     updater.STATE.write_text('{"devices": 1}')
-    Fake.broken, Fake.cut_at, Fake.commits, Fake.offline = {}, None, at, False
+    Fake.broken, Fake.cut_at, Fake.published, Fake.offline = {}, None, at, False
     router = Fake()
     updater.Updater(router).newest()
-    Fake.commits, Fake.done, Fake.waits = 6, 0, True
+    Fake.published, Fake.done, Fake.waits = 6, 0, True
     return router
 
 
@@ -170,12 +177,47 @@ def simple() -> None:
         now = ask(router, wrong)
         check(f"refused: {wrong}", not now["result"]["ok"] and router.runs == 6, now)
     check("at every download the page is told that something is under way", Fake.waits)
-    Fake.commits = 240
-    now = ask(router, {"do": "check"})
-    check("a long history is counted right", (len(now["newer"]), now["newer"][0]["number"]) == (234, 240), len(now["newer"]))
-    for number in range(230, 240):
+    Fake.published = 20
+    ask(router, {"do": "check"})
+    for number in range(10, 20):
         ask(router, to(number))
     check("only a few versions are kept", len(list(updater.VERSIONS.iterdir())) == updater.KEEP, list(updater.VERSIONS.iterdir()))
+
+
+def what_counts() -> None:
+    print("What counts as a version")
+    router = fresh(4)
+    now = ask(router, {"do": "check"})
+    check("no other release, no preview, no tag without a release", [v["number"] for v in now["newer"]] == [6, 5], now["newer"])
+    check("it says what is new", now["newer"][0]["says"] == "What is new in app-6", now["newer"][0])
+    Fake.previews = "1"
+    now = ask(router, {"do": "check"})
+    check("a preview for a router that asks for them", [v["number"] for v in now["newer"]] == [90, 6, 5], now["newer"])
+    Fake.previews = "0"
+    now = ask(router, {"do": "check"})
+    check("and only then", [v["number"] for v in now["newer"]] == [6, 5], now["newer"])
+
+    # An updater that took every commit for a version, counted them, and gave them the commit's time
+    about = updater.CURRENT / updater.ABOUT
+
+    def installed(**what: object) -> dict:
+        about.write_text(json.dumps(json.loads(about.read_text()) | what))
+        return ask(router, {"do": "check"})
+    now = installed(hash=f"{5:040x}", number=41, at=json.loads(about.read_text())["at"] + 86_000)
+    check("the commit of a version is that version", [v["number"] for v in now["newer"]] == [6], now["newer"])
+    now = installed(hash="f" * 40, number=41, at=now["newer"][0]["at"] - 60)
+    check("another commit is older than what came after it", [v["number"] for v in now["newer"]] == [6], now["newer"])
+    now = ask(router, to(6))
+    check("and can be updated", router.runs == 6 and now["result"]["text"] == "Updated to version 6.", now)
+
+    router, real = fresh(4), updater.Updater.ask
+    updater.Updater.ask = lambda self, what: []
+    now = ask(router, {"do": "check"})
+    updater.Updater.ask = lambda self, what: {"message": "rate limit"}
+    then = ask(router, {"do": "check"})
+    updater.Updater.ask = real
+    check("a repository without a version says so", "no version of the app" in now["result"]["text"] and router.runs == 4, now)
+    check("so does an answer that is none", "not as expected" in then["result"]["text"], then)
 
 
 def bad_versions() -> None:
@@ -239,6 +281,7 @@ def main() -> int:
         updater.HOME.mkdir()
         updater.print = lambda *args, **more: None
         simple()
+        what_counts()
         bad_versions()
         power_cuts()
     print(f"\n{failures} failed")

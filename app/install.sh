@@ -21,7 +21,7 @@ ask() { # ask NAME QUESTION: into $NAME, not shown
 
 [ "$(id -u)" = 0 ] || fail "Run this as root."
 command -v apk >/dev/null || fail "This needs OpenWrt 25.12 or later."
-source=https://raw.githubusercontent.com/$(uci -q get adguard-profiles.main.repository || echo faisal-shah/parental-controls)/$(uci -q get adguard-profiles.main.branch || echo main)
+source=https://raw.githubusercontent.com/$(uci -q get adguard-profiles.main.repository || echo faisal-shah/parental-controls)/${BRANCH:-main}
 
 echo "Installing Python."
 apk add --quiet python3-light python3-codecs python3-email python3-urllib
