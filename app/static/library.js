@@ -91,7 +91,7 @@ $("library").addEventListener("click", e => {
   else if (made === "profile") editProfile();
   else if (made) editService(made);
   else if (b.id === "restore") $("restore-file").click();
-  else if (b.id === "leave-library") goHome();
+  else if (b.id === "leave-library") goBack();
 });
 $("library").addEventListener("change", e => { if (e.target.id === "restore-file") restoreSheet(e.target.files[0]); });
 

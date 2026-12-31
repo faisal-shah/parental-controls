@@ -120,7 +120,8 @@ class Router:
         self.run("/etc/init.d/adguard-profiles", "restart")
 
     def stop(self) -> None:
-        self.run("/etc/init.d/adguard-profiles", "stop")
+        if (service := Path("/etc/init.d/adguard-profiles")).exists():
+            self.run(str(service), "stop")
 
     def process(self) -> int | None:
         """The app's process, or None while it does not run."""
@@ -148,7 +149,7 @@ class Router:
 class Updater:
     def __init__(self, router: Router) -> None:
         self.router = router
-        self.api = f"https://api.github.com/repos/{router.setting('repository', REPOSITORY)}"
+        self.api = f"{router.setting('github', 'https://api.github.com')}/repos/{router.setting('repository', REPOSITORY)}"
         self.previews = router.setting("previews", "0") == "1"  # releases that GitHub marks as such, to try them
         self.status = {"installed": None, "newer": [], "earlier": [], "checked": None, "doing": None,
                        "result": None,
@@ -253,6 +254,7 @@ class Updater:
     def switch(self, folder: Path) -> str:
         """Run this version. Returns nothing, or the log of one that does not run."""
         try:
+            self.router.stop()  # with its own service, which knows what that version leaves in the firewall
             self.router.place(folder)
             link = HOME / "next"
             link.unlink(missing_ok=True)

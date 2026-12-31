@@ -13,9 +13,11 @@ function draw(device) {
     const {profile} = device;
     page.className = "setup tint";
     page.style = tint(profile);
-    const end = device.next && new Date(device.next.at * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+    const time = next => new Date(next.at * 1000).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+    const {mode, next} = device.internet;
     page.innerHTML = `${art(profile)}<h1>${esc(profile.name)}</h1><p>${esc(profile.says)}</p>
-      ${end ? `<p>Until ${end}, then ${esc(device.next.name)}.</p>` : ""}<p>${esc(device.name)}</p>`;
+      ${device.next ? `<p>Until ${time(device.next)}, then ${esc(device.next.name)}.</p>` : ""}
+      ${mode === "off" || next ? `<p class="online">The internet is ${mode}${next ? ` until ${time(next)}` : ""}.</p>` : ""}<p>${esc(device.name)}</p>`;
   } else if (device.waiting) {
     page.innerHTML = "<h1>Got it</h1><p>Now finish on the parent's phone. This page changes when it is done.</p>";
   } else {

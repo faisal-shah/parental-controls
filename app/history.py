@@ -84,6 +84,11 @@ def differences(what: str, old: list[str], new: list[str], name: Callable[[str],
     return [f"{what} {word}: {few(names)}" for word, names in parts if names]
 
 
+def key_of(mac: str, track: str) -> str:
+    """For a change of a device's profile or internet."""
+    return mac if track == "profile" else f"{mac} {track}"
+
+
 def switch(on: object) -> str:
     return "off" if on is False else "on"
 
@@ -106,18 +111,25 @@ def compare(old: dict, new: dict, names: Callable[[dict, str], dict[str, str]]) 
         ends = [*schedule[1:], *schedule[:1]]
         return ", ".join(f"{name(c['mode'])} {{m:{c['at']}}}–{{m:{end['at']}}}" for c, end in zip(schedule, ends, strict=True) if c["mode"]) or "nothing"
 
-    def device(was: dict, is_: dict) -> list[str]:
-        texts = []
-        if was["name"] != is_["name"]:
-            texts.append(f"Renamed from {was['name']}")
-        if any(was[k] != is_[k] for k in ("mode", "until", "then")):
-            text = (f"{before(was['mode'])} → {after(is_['mode'])}" if was["mode"] != is_["mode"]
-                    else f"{'Stays on ' if is_['until'] else 'Timer removed, stays on '}{after(is_['mode'])}")
-            texts.append(text + (f" until {{t:{is_['until']}}}, then {after(is_['then'])}" if is_["until"] else ""))
-        if was["schedule"] != is_["schedule"]:
-            texts.append(f"Own schedule: {plan(was['schedule'], before)} → {plan(is_['schedule'], after)}")
-        if was["follows"] != is_["follows"]:
-            texts.append(f"Its schedule is {switch(is_['follows'])}")
+    def online(mode: str) -> str:
+        return f"internet {mode}"
+
+    def device(mac: str, was: dict, is_: dict) -> list[tuple[str, str]]:
+        """Each change, and its key."""
+        texts = [(f"Renamed from {was['name']}", mac)] if was["name"] != is_["name"] else []
+        for track, old_plan, new_plan, old_name, new_name in (("profile", was, is_, before, after), ("internet", was["internet"], is_["internet"], online, online)):
+            key, kind = key_of(mac, track), "" if track == "profile" else "internet "
+            if any(old_plan[k] != new_plan[k] for k in ("mode", "until", "then")):
+                mode, until = new_name(new_plan["mode"]), new_plan["until"]
+                if old_plan["mode"] == new_plan["mode"]:
+                    text = f"{'Stays on ' if until else 'Timer removed, stays on '}{mode}".replace("on internet", "with internet")
+                else:
+                    text = mode.capitalize() if kind else f"{old_name(old_plan['mode'])} → {mode}"
+                texts.append((text + (f" until {{t:{until}}}, then {new_name(new_plan['then'])}" if until else ""), key))
+            if old_plan["schedule"] != new_plan["schedule"]:
+                texts.append((f"Own {kind}schedule: {plan(old_plan['schedule'], old_name)} → {plan(new_plan['schedule'], new_name)}", key))
+            if old_plan["follows"] != new_plan["follows"]:
+                texts.append((f"Its {kind}schedule is {switch(new_plan['follows'])}", key))
         return texts
 
     were, are = ({d["mac"]: d for d in (*state["devices"], state["others"])} for state in (old, new))
@@ -127,9 +139,11 @@ def compare(old: dict, new: dict, names: Callable[[dict, str], dict[str, str]]) 
         elif mac not in were:
             found.append((are[mac]["name"], f"Device added, on {after(are[mac]['mode'])}", mac))
         else:
-            found += [(are[mac]["name"], text, mac) for text in device(were[mac], are[mac])]
+            found += [(are[mac]["name"], text, key) for text, key in device(mac, were[mac], are[mac])]
     if old["schedule"] != new["schedule"]:
         found.append(("House schedule", f"{plan(old['schedule'], before)} → {plan(new['schedule'], after)}", ""))
+    if old["internet_schedule"] != new["internet_schedule"]:
+        found.append(("House internet schedule", f"{plan(old['internet_schedule'], online)} → {plan(new['internet_schedule'], online)}", ""))
     if old["schedules_on"] != new["schedules_on"]:
         found.append(("Schedules", f"Switched {switch(new['schedules_on'])}", ""))
     return [*found, *library(old, new, names), *access(old, new), *adguard(old["seen"], new["seen"], names(new, "adguard"))]

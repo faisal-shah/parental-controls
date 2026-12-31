@@ -1,9 +1,10 @@
-/* A profile's colour fills the card of a device that is on it: see tint() in profile.js. */
+/* A card has the colour of its internet, and on it a part with that of its profile: see tint() in profile.js. */
 @font-face{font-family:Nunito;src:url(nunito.woff2) format("woff2");font-weight:200 1000;font-display:swap}
 :root{
   color-scheme:light dark;
   --bg:light-dark(#fff,#14181a);--ink:light-dark(#1c2422,#f1f4f2);--soft:light-dark(#5b6663,#a4b0ac);
   --panel:light-dark(#f1f3f0,#1f2527);--line:light-dark(#dde2de,#30393b);
+  --on:#1c7a5e;--off:#a63a24;  /* the internet */
   --green:#17594a;--yellow:#ffc533;
   --warn:light-dark(#fff0c9,#40350f);--bad:light-dark(#b3261e,#ffb4a9)
 }
@@ -44,8 +45,11 @@ header h1{flex:1}
 #add-top{display:none}
 #problems p,#sheet .warn{background:var(--warn);border-radius:16px;padding:12px 16px;margin-bottom:10px}
 
-#all{display:grid;gap:8px;margin-bottom:16px}
-#all h2{font-size:16px;font-weight:800}
+#all{display:grid;gap:6px;margin-bottom:16px}
+#all{padding:14px 16px;border-radius:28px;background:var(--panel)}
+#all .choose select{border-color:transparent}
+#all .name{display:flex;align-items:center;min-height:44px;font-size:20px;font-weight:900;text-align:left}
+#all .name b{font-weight:900}
 
 .tint{background:var(--c);color:var(--t)}
 .pick{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:4px;padding:4px;border-radius:20px;background:var(--panel)}
@@ -59,20 +63,33 @@ header h1{flex:1}
 .choose option{background:var(--bg);color:var(--ink)}
 .choose:not(.busy)::after{content:"";position:absolute;right:21px;top:50%;width:10px;height:10px;margin-top:-8px;border:solid currentColor;border-width:0 3px 3px 0;transform:rotate(45deg);pointer-events:none}
 .choose.tint select{border-color:transparent;background:none}
-.device .choose{color:#1c2422}
-.device .choose select{border-color:transparent;background:#fff;color:inherit}
 
 #devices{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:14px}
-.device{position:relative;overflow:hidden;border-radius:28px;padding:16px;display:flex;flex-direction:column;transition:background-color .25s}
-.device .art{position:absolute;right:14px;top:12px;width:82px;height:82px;pointer-events:none}
-.device>*:not(.art){position:relative}
-.device .name{display:flex;align-items:center;align-self:flex-start;min-height:66px;max-width:calc(100% - 92px);text-align:left;padding:4px 6px;margin:-4px 0 0;border-radius:14px}
+.device{overflow:hidden;position:relative;border-radius:28px;padding:16px;display:flex;flex-direction:column;background:var(--on);color:#fff;transition:background-color .2s}
+.device:has(>.toggle[aria-checked=false]){background:var(--off)}
+.device>.net{position:absolute;right:18px;top:18px;width:54px;height:54px}
+.device:has(>.toggle[aria-checked=true])>.net.off,.device:has(>.toggle[aria-checked=false])>.net.on{display:none}
+.device .name{display:flex;align-items:center;align-self:flex-start;min-height:64px;max-width:calc(100% - 66px);text-align:left;padding:4px 6px;margin:-4px 0 4px;border-radius:14px}
 .device .name b{display:block;font-size:28px;font-weight:900;line-height:1.08;letter-spacing:-.015em;overflow-wrap:anywhere}
 button.name::after{content:"";width:9px;height:9px;margin-left:8px;flex:none;border:solid currentColor;border-width:3px 3px 0 0;transform:rotate(45deg)}
 .device .name small{display:block;font-size:14px;font-weight:700}
-.device .when{align-self:flex-start;margin:0 0 10px}
-.day{min-height:44px;margin:4px 0 -8px;display:flex;align-items:center;font-weight:800;font-size:15px}
-.day>span:only-child:not(.strip){padding:0 6px;text-decoration:underline;text-decoration-thickness:1.5px;text-underline-offset:4px}
+.device>.toggle{min-height:52px;padding:0 6px;font-size:18px}
+.device>.toggle small,.tint>.toggle small{display:inline;margin-left:10px;font-size:15px;font-weight:700}
+.device>.toggle small{color:inherit}
+.device>.toggle[aria-checked] i{background:#fff}
+.device>.toggle i::after{background:var(--on)}
+.device>.toggle[aria-checked=false] i::after{background:var(--off)}
+/* The profile, in its own colour. The ring tells it from a card of about the same. */
+.on-it{display:grid;grid-template-columns:auto 1fr;align-items:center;margin-top:10px;border:3px solid #fff;border-radius:20px}
+.on-it .art{width:46px;height:46px;margin-left:10px}
+.on-it .choose{grid-column:-2}
+.on-it .choose select{border-color:transparent;background:none;min-height:56px;padding-left:12px}
+.on-it .when{grid-column:1/-1;justify-self:start;margin:0 8px 8px}
+/* The same switch on the page of a device, white on the colour of its state */
+.tint>.toggle{margin-top:8px;min-height:56px;padding:4px 14px 4px 18px;border-radius:16px;background:#fff;color:#1c2422;font-size:18px}
+.tint>.toggle small{color:#5b6663}
+.tint>.toggle[aria-checked=false] small{color:var(--off)}
+[data-net].busy small{visibility:hidden}
 .strip{position:relative;display:block;width:100%;height:20px;border:3px solid #fff;border-radius:10px;background:#fff;overflow:hidden}
 .strip i,.track i,.zone{position:absolute;top:0;bottom:0}
 .strip .blank{background:repeating-linear-gradient(135deg,#d5dad7 0 4px,#eceeed 4px 8px)}
@@ -93,16 +110,14 @@ button.name::after{content:"";width:9px;height:9px;margin-left:8px;flex:none;bor
 .rows small{font-size:14px;color:var(--soft);font-weight:600}
 .rows .plain{min-height:44px;flex:none}
 
-div.name{flex-direction:column;align-items:flex-start!important;justify-content:center}
 .toggle{display:flex;align-items:center;gap:14px;min-height:48px;width:100%;font-weight:800;text-align:left}
-.toggle span{flex:1}
+.toggle span{flex:1;overflow-wrap:anywhere}
 .toggle small{display:block;font-weight:600;color:var(--soft)}
 .toggle i{width:56px;height:34px;flex:none;border-radius:17px;background:#8a9491;position:relative;transition:background .15s}
 .toggle i::after{content:"";position:absolute;left:4px;top:4px;width:26px;height:26px;border-radius:50%;background:#fff;transition:transform .15s}
 .toggle.busy::after{left:auto;right:10px;bottom:-1px}
-.toggle[aria-checked=true] i{background:#1c7a5e}.toggle[aria-checked=true] i::after{transform:translateX(22px)}
+.toggle[aria-checked=true] i{background:var(--on)}.toggle[aria-checked=true] i::after{transform:translateX(22px)}
 .house{display:grid;gap:4px}
-.house .plain{display:grid;align-content:center;gap:8px;min-height:52px;padding:10px 18px;border-radius:20px;text-align:left}
 .bar24{position:relative;padding-bottom:4px;user-select:none;-webkit-user-select:none}
 .track{position:relative;height:72px;border-radius:18px;overflow:hidden;background:repeating-linear-gradient(135deg,var(--line) 0 6px,var(--panel) 6px 12px)}
 .track i,.zone{display:grid;place-items:center;font-style:normal;font-weight:900;font-size:16px}
@@ -130,6 +145,8 @@ div.name{flex-direction:column;align-items:flex-start!important;justify-content:
 
 footer{display:grid;justify-items:center;gap:6px;margin-top:28px}
 #log-out,#change-password{min-height:48px;padding:0 18px;font-weight:700}
+footer nav{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-bottom:6px}
+footer a{display:grid;place-items:center;color:inherit;text-decoration:none}
 #about b{color:light-dark(#1c7a5e,#7fd6b8)}
 .now{display:grid;gap:2px}
 .now b{font-size:26px;font-weight:900;line-height:1.15}
@@ -162,6 +179,70 @@ footer{display:grid;justify-items:center;gap:6px;margin-top:28px}
 .sites summary::after{content:"";width:8px;height:8px;margin:0 6px 4px 2px;border:solid currentColor;border-width:0 2.5px 2.5px 0;transform:rotate(45deg)}
 .sites [open] summary::after{transform:rotate(225deg);margin-bottom:-4px}
 .sites p{margin:0 0 12px;color:var(--soft);font-size:15px;overflow-wrap:anywhere}
+
+/* One device: device.js */
+#one{max-width:760px}
+#one header h1{overflow-wrap:anywhere;font-size:clamp(27px,8vw,40px)}
+#one .tab{display:grid;gap:26px;margin-top:18px}
+#one section{display:grid;gap:10px}
+#one h2{font-size:20px;font-weight:900}
+#one h3{font-size:16px;font-weight:900;margin-top:14px}
+.state{position:relative;overflow:hidden;border-radius:28px;padding:18px 16px 16px}
+.state .art{position:absolute;right:14px;top:12px;width:96px;height:96px;pointer-events:none}
+.net{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.net circle{fill:currentColor;stroke:none}
+#one .state h2{font-size:30px;line-height:1.1;letter-spacing:-.015em;padding:0 104px 0 4px;min-height:40px}
+.state>p{padding:0 104px 0 4px;min-height:44px}
+.state .when{display:flex;align-items:center;justify-self:start;gap:8px;min-height:44px;padding:4px 16px 4px 12px;border-radius:22px;background:var(--s);font-weight:800;text-align:left;line-height:1.2}
+.state .when svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.state .choose{color:#1c2422}
+.state .choose select{border-color:transparent;background:#fff;color:inherit}
+.state :focus-visible{outline-color:currentColor}
+.plan{min-height:56px;padding:10px 18px;border-radius:20px;text-align:left}
+.group>.toggle{padding:0 16px}
+#graph{--down:light-dark(#2a78d6,#3987e5);--up:light-dark(#eb6834,#d95926);gap:8px;min-height:380px;align-content:start}
+.read{display:flex;flex-wrap:wrap;gap:2px 18px;font-variant-numeric:tabular-nums}
+.read b{font-weight:900}
+.read i{display:inline-block;width:16px;height:4px;margin-right:7px;border-radius:2px;vertical-align:middle}
+.read i.down{background:var(--down)}.read i.up{background:var(--up)}
+.read em{margin-left:auto;font-style:normal;color:var(--soft)}
+.graph{display:block;width:100%;touch-action:pan-y;cursor:grab;user-select:none;-webkit-user-select:none;border-radius:6px}
+.graph:active{cursor:grabbing}
+.graph:focus:not(:focus-visible){outline:0}
+.graph path{fill:none;stroke-width:2;stroke-linejoin:round}
+.graph path.down{stroke:var(--down)}.graph path.up{stroke:var(--up)}
+.graph path.fill{stroke:none;opacity:.14}
+.graph path.down.fill{fill:var(--down)}.graph path.up.fill{fill:var(--up)}
+.graph circle{stroke:var(--bg);stroke-width:2}
+.graph circle.down{fill:var(--down)}.graph circle.up{fill:var(--up)}
+.graph path.grid{stroke:var(--line);stroke-width:1}.graph path.base{stroke:var(--soft);stroke-width:1}
+.graph path.mark{stroke:var(--ink);stroke-width:1}
+.graph text{font-size:13px;font-weight:700;fill:var(--soft)}
+.graph .scale{paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.under-graph{display:flex;align-items:center;gap:12px;min-height:48px}
+.under-graph p{flex:1;font-size:15px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px}
+.tiles div{padding:10px 14px;border-radius:18px;background:var(--panel)}
+.tiles small{display:block;color:var(--soft);font-size:14px}
+.tiles b{font-size:22px;font-weight:900;line-height:1.2}
+.tiles b+small{display:inline;margin-left:8px}
+#numbers summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:800;text-decoration:underline;text-underline-offset:4px}
+#numbers table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+#numbers th,#numbers td{padding:7px 0;text-align:right;border-top:1px solid var(--line)}
+#numbers th:first-child{text-align:left}
+#numbers thead th{border:0;color:var(--soft)}
+#one em{font-style:normal;font-weight:800;font-variant-numeric:tabular-nums;flex:none}
+#log .heading .pick{flex:none;width:188px}
+#log .heading .pick button{min-height:44px;font-size:16px}
+#log .rows{margin:0}
+#log .rows li{align-items:baseline}
+#log time{width:74px;flex:none;font-size:14px;font-weight:700;color:var(--soft);font-variant-numeric:tabular-nums}
+#log .rows small{display:block}
+#log .rows .why{display:flex;align-items:center;gap:6px}
+#log .no{width:17px;flex:none;stroke:#fff;stroke-width:3;stroke-linecap:round}
+#log .no circle{fill:#c93f27;stroke:none}
+#lines{display:grid;gap:12px;justify-items:start}
+#lines ul{width:100%}
 
 /* What was changed: history.js */
 .round svg.lines-only{width:26px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
@@ -267,9 +348,9 @@ dialog[open]{animation:up .22s cubic-bezier(.2,.8,.3,1)}
   #add-top{display:block}
   .bar{display:none}
   #app{padding-bottom:64px;padding-inline:28px}
-  #all{grid-template-columns:auto minmax(0,430px);justify-content:start;align-items:center;gap:14px 18px;margin-bottom:22px}
-  .house{grid-column:1/-1;grid-template-columns:minmax(0,1fr) auto auto;gap:22px;align-items:center}
-  #all h2{font-size:18px}
+  #all{grid-template-columns:repeat(3,minmax(0,1fr));align-items:center;gap:8px 28px;margin-bottom:22px;padding:18px 22px}
+  .house{grid-column:1/-1;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;align-items:center}
+  .house::before{content:""}
   #strangers{max-width:640px}
   dialog{margin:auto;border-radius:28px}
   #toast{bottom:28px}

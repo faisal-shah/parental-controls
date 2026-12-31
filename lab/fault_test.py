@@ -11,9 +11,9 @@ clock and the parent do things in any order.
 It runs the app's own logic in this process, against a private AdGuard Home:
 
 - Every action a parent, the clock or a device can cause is broken at each of its
-  calls to AdGuard and each time it saves: the call never arrives, or it is carried
-  out and the answer is lost, or AdGuard stays away. After the repair that follows,
-  AdGuard must hold exactly what it holds when nothing breaks.
+  calls to AdGuard and to the firewall, and each time it saves: the call never arrives,
+  or it is carried out and the answer is lost, or AdGuard stays away. After the repair
+  that follows, both must hold exactly what they hold when nothing breaks.
 - Schedules run on a clock of its own through thousands of random days: edits,
   switches, changes by hand. After a period no device may stay on its profile.
 """
@@ -25,8 +25,10 @@ import ipaddress
 import itertools
 import json
 import random
+import re
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -35,6 +37,7 @@ import agh
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
 sys.dont_write_bytecode = True
 
+import internet
 import library
 import profiles
 import server
@@ -71,6 +74,36 @@ class Broken(server.AdGuard):
         raise server.UserError("AdGuard is not answering")
 
 
+class Kernel:
+    """The firewall of a router, which keeps its table when the app stops. One of its calls goes wrong."""
+    table = ""
+    at, lost, count = None, False, 0
+
+    @classmethod
+    def run(cls, _: internet.Firewall, *args: str, given: str | None = None) -> str:
+        if given is None:
+            return json.dumps({"nftables": [{"set": {"name": n, "elem": cls.macs(n)}} for n in ("off", "known")]})
+        cls.count += 1
+        if cls.count == cls.at and not cls.lost:
+            raise internet.FirewallError("Error: Could not process rule: Operation not permitted")
+        cls.table = given
+        if cls.count == cls.at:
+            raise internet.FirewallError("Command timed out after 10 seconds")
+        return ""
+
+    @classmethod
+    def macs(cls, name: str) -> list[str]:
+        return re.search(rf"set {name} {{ type ether_addr; (?:elements = {{ (.*?) }})?", cls.table)[1].split(", ") if f"set {name} {{ type ether_addr; elements" in cls.table else []
+
+    @classmethod
+    def holds(cls) -> list:
+        """Who may not use the internet."""
+        return [cls.macs("off"), cls.macs("known"), "!= @known goto refuse" in cls.table]
+
+
+internet.Firewall.run = lambda firewall, *args, given=None: Kernel.run(firewall, *args, given=given)
+
+
 def config(test: agh.TestAGH, folder: Path) -> server.Config:
     return server.Config(f"http://127.0.0.1:{test.http_port}", test.user, test.password, LAN, "x" * 8, folder / "state.json", 80,
                          profiles.FILE, folder / "none", folder / "none", folder / "none", folder / "none")
@@ -81,6 +114,15 @@ def move(modes: server.Modes, **places: str) -> None:
     names = {"ipad": IPAD, "laptop": LAPTOP, "phone": PHONE}
     modes.read_network = lambda: {names[k]: {"ips": [v], "name": k} for k, v in places.items()}
     modes.tick(full=False)
+
+
+def firewall_differs(modes: server.Modes) -> str:
+    """What the firewall does other than the state says."""
+    off = [d["mac"] for d in modes.state["devices"] if d["internet"]["mode"] == "off"]
+    shut = modes.state["others"]["internet"]["mode"] == "off"
+    if Kernel.holds() != [sorted(off), sorted(d["mac"] for d in modes.state["devices"]) if shut else [], shut]:
+        return f"the firewall has {Kernel.holds()} for {off}, everything else {'off' if shut else 'on'}"
+    return ""
 
 
 def shown_and_there(modes: server.Modes, foreign: set[str]) -> str:
@@ -101,18 +143,20 @@ def shown_and_there(modes: server.Modes, foreign: set[str]) -> str:
     rules = modes.adguard.call("filtering/status")["user_rules"]
     if rules.count(server.RULES_START) != 1 or "||mine.example^" not in rules:
         return f"rules {rules[:4]}"
+    if wrong := firewall_differs(modes):
+        return wrong
     if modes.protection["on"] != modes.adguard.call("status")["protection_enabled"]:
         return f"protection shown as {modes.protection}"
     return ""
 
 
 def contents(modes: server.Modes) -> str:
-    """All that AdGuard holds of clients, rules and its main switch, to compare."""
+    """All that AdGuard holds of clients, rules and its main switch, and whom the firewall stops, to compare."""
     clients = sorted(modes.adguard.call("clients")["clients"] or [], key=lambda c: c["name"])
     for c in clients:
         c["ids"], c["blocked_services"] = sorted(c["ids"]), sorted(c["blocked_services"] or [])
     return json.dumps([clients, modes.adguard.call("filtering/status")["user_rules"],
-                       modes.adguard.call("status")["protection_enabled"]], sort_keys=True)
+                       modes.adguard.call("status")["protection_enabled"], Kernel.holds()], sort_keys=True)
 
 
 NOON = time.mktime((2026, 10, 20, 12, 0, 0, 0, 0, -1))
@@ -133,6 +177,9 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
 
     timer = lambda m: m.set_modes([{"mac": LAPTOP, "mode": "adguard-off", "minutes": 30}])
     plan = lambda m: m.set_schedule({"mac": "all", "changes": PLAN})
+    offline = lambda *macs, **more: lambda m: m.set_modes([{"mac": mac, "mode": "off", **more} for mac in macs], "internet")
+    night = [{"at": 720 + 60, "mode": "off"}, {"at": 720 + 120, "mode": None}]
+    curfew = lambda mac="all": lambda m: m.set_schedule({"track": "internet", "mac": mac, "changes": night, "follows": True})
     nothing = dict.fromkeys(library.LAYER, False)
     service = lambda *domains, key=None: lambda m: m.put_service({"kind": "allowed", "id": key, "name": "School", "domains": domains})
     profile = lambda layer, key=None: lambda m: m.put_profile({
@@ -171,6 +218,17 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
                                                         [lambda m: move(m, laptop="127.0.1.12", phone="127.0.1.11")]),
         "protection is switched off": ([], [lambda m: m.set_protection(False, None)]),
         "protection is switched on": ([lambda m: m.set_protection(False, None)], [lambda m: m.set_protection(True, None)]),
+        "the internet goes off": ([], [offline(IPAD, LAPTOP)]),
+        "the internet goes on": ([offline(IPAD, "others")], [lambda m: m.set_modes([{"mac": IPAD, "mode": "on"}, {"mac": "others", "mode": "on"}], "internet")]),
+        "it goes off for everything else": ([], [offline("others")]),
+        "a timer of the internet ends": ([offline(IPAD, minutes=30)], [lambda m: later(m, 31)]),
+        "an internet schedule is set": ([], [curfew()]),
+        "a period without internet begins": ([curfew(), curfew("others")], [lambda m: later(m, 61)]),
+        "a period without internet ends": ([curfew(), curfew("others"), lambda m: later(m, 61)], [lambda m: later(m, 60)]),
+        "both schedules change at once: it begins": ([plan, curfew()], [lambda m: later(m, 61)]),
+        "both schedules are switched off": ([plan, curfew(), lambda m: later(m, 61)], [lambda m: m.switch_schedules(False)]),
+        "a device is set up while everything else is off": ([offline("others")], [lambda m: m.put_device({"mac": PHONE, "name": "Phone", "mode": "study"})]),
+        "a device is removed while it and everything else are off": ([offline("others", LAPTOP)], [lambda m: m.remove_device(LAPTOP)]),
         "a service is made": ([], [service("school.example")]),
         "a profile is made": (made[:1], [profile(follow)]),
         "a profile in use is changed": (worn, [profile(nothing, "own-2")]),
@@ -184,7 +242,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
 
     def kept(m: server.Modes) -> list:
         """What must be as before when the person is told that it failed."""
-        return json.loads(json.dumps([[(d["name"], d["mode"]) for d in m.entries()], m.state["schedule"], m.state["own"]]))
+        return json.loads(json.dumps([[(d["name"], d["mode"], d["internet"]["mode"]) for d in m.entries()], m.state["schedule"], m.state["internet_schedule"], m.state["own"]]))
 
     def noted(m: server.Modes) -> list:
         """The history, but for what AdGuard is set to: that may change although no answer comes."""
@@ -202,6 +260,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
             test.api("clients/add", OTHER | {"name": name, "ids": [PHONE, "02:aa:aa:aa:aa:aa"]})
         for name in ("state.json", "history.jsonl"):
             (folder / name).unlink(missing_ok=True)
+        Kernel.table = ""
         adguard = Broken(config(test, folder))
         modes = server.Modes(config(test, folder), adguard, catalog)
         move(modes, **HOSTS)
@@ -227,7 +286,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
         while reached and not bad:
             step += 1
             reached = False
-            for kind, restart in itertools.product(("never arrives", "answer lost", "AdGuard stays away", "cannot save"), (False, True)):
+            for kind, restart in itertools.product(("never arrives", "answer lost", "AdGuard stays away", "cannot save", "the firewall refuses", "the firewall's answer lost"), (False, True)):
                 modes, adguard, foreign = start(what, first)
                 before, told = kept(modes), noted(modes)
                 saves, write = 0, modes.write
@@ -242,6 +301,8 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
 
                 if kind == "cannot save":
                     modes.write = failing_write
+                elif "firewall" in kind:
+                    Kernel.count, Kernel.at, Kernel.lost = 0, step, "lost" in kind
                 else:
                     adguard.count, adguard.at, adguard.lost, adguard.away = 0, step, kind == "answer lost", "away" in kind
                 refused = False
@@ -251,14 +312,19 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
                     except (server.UserError, OSError):
                         refused = True
                         break
-                reached |= kind != "cannot save" and adguard.count >= step
+                reached |= Kernel.count >= step if "firewall" in kind else kind != "cannot save" and adguard.count >= step
                 tried += 1
+                Kernel.at = None
                 modes.write, adguard.at = write, None
+                if refused and not restart and "firewall" not in kind:  # it works, so there is nothing to wait for
+                    bad = firewall_differs(modes)
                 # Half a minute later, or after a restart of the app.
                 again = server.Modes(modes.config, adguard, catalog) if restart else modes
                 again.read_network = modes.read_network
                 again.tick(full=True)
-                if (now := contents(again)) not in right:
+                if bad:
+                    bad = f"right after it was refused, {bad}"
+                elif (now := contents(again)) not in right:
                     bad = f"AdGuard holds {now[:600]} instead of {right[-1][:600]}"
                 elif not (bad := shown_and_there(again, foreign)) and refused and len(steps) == 1 and not moves \
                         and kept(again) != before:
@@ -269,6 +335,82 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
                     bad = f"step {step}, {kind}{', then a restart' * restart}: {bad}"
                     break
         check(f"{what} ({tried} ways to break it)", not bad, bad)
+
+    print("The internet and AdGuard do not wait for each other")
+    modes, adguard, _ = start("", [])
+    adguard.count, adguard.at, adguard.away = 0, 1, True
+    offline(IPAD)(modes)
+    check("with AdGuard away, a device's internet goes off", Kernel.holds()[0] == [IPAD])
+    curfew(LAPTOP)(modes)
+    later(modes, 61)
+    check("and by schedule", Kernel.holds()[0] == [IPAD, LAPTOP], Kernel.holds())
+    adguard.at = None
+
+    call, slow = adguard.call, .3
+
+    def slowly(path: str, body: dict | None = None):
+        if body is None and adguard.gives_way():
+            raise server.GivesWay
+        time.sleep(slow)
+        return call(path, body)
+
+    adguard.call = slowly
+    for what, busy in {"while the clock looks at AdGuard": lambda: modes.tick(full=True), "while the page of profiles is read": modes.show_library,
+                       "while a profile waits for AdGuard": modes.ask_first}.items():
+        thread = threading.Thread(target=busy)
+        thread.start()
+        time.sleep(1.5 * slow)  # past the question whether AdGuard is there
+        began = time.perf_counter()
+        modes.set_modes([{"mac": IPAD, "mode": "on"}], "internet")
+        modes.set_modes([{"mac": IPAD, "mode": "off"}], "internet")
+        took = time.perf_counter() - began
+        thread.join()
+        check(f"{what}, the internet is switched at once", took < 2.5 * slow, f"{took:.1f} s")
+    check("the clock then looks again", modes.again)
+    modes.waiting.add(always := object())
+    modes.tick(full=True)
+    modes.waiting.discard(always)
+    check("and gives way only once, whoever waits", not modes.again)
+    modes.set_modes([{"mac": LAPTOP, "mode": "adguard-off", "minutes": 30}])
+    clock[0] += 31 * 60
+    slow = 1.0  # and a timer ends just then
+    thread = threading.Thread(target=modes.tick, args=(False,))
+    thread.start()
+    time.sleep(.3)
+    began = time.perf_counter()
+    modes.set_modes([{"mac": IPAD, "mode": "on"}], "internet")
+    modes.set_modes([{"mac": IPAD, "mode": "off"}], "internet")
+    took = time.perf_counter() - began
+    thread.join()
+    slow = 0
+    check("nor when a profile's timer ends while AdGuard hangs", took < .5, f"{took:.1f} s")
+    modes.tick(full=True)
+    check("and that timer has ended", shown_and_there(modes, set()) == "" and modes.device(LAPTOP)["mode"] != "adguard-off", modes.device(LAPTOP))
+    del adguard.call
+    modes.next_online = 0
+    modes.set_schedule({"track": "internet", "mac": IPAD, "changes": [], "follows": True})
+    check("it is known when the internet changes next", clock[0] < modes.next_online < clock[0] + 86400, modes.next_online - clock[0])
+    adguard.count, adguard.at, adguard.away = 0, 1, True
+    modes.switch_schedules(False)
+    check("with AdGuard away, schedules can be switched off", not modes.state["schedules_on"])
+    modes.switch_schedules(True)
+    adguard.at = None
+    Kernel.table = ""  # as if someone had taken the table out
+    with contextlib.suppress(internet.FirewallError):
+        modes.firewall.tend()
+    check("a table that is gone comes back", Kernel.holds()[0] == [IPAD, LAPTOP], Kernel.holds())
+    modes.firewall.run = lambda *_, **__: (_ for _ in ()).throw(internet.FirewallError("Operation not permitted"))
+    modes.set_modes([{"mac": IPAD, "mode": "adguard-off"}])
+    check("with the firewall away, a profile can be switched", "adguard-off" in shown_and_there(modes, set()) or modes.device(IPAD)["mode"] == "adguard-off")
+    modes.firewall.loaded = None
+    modes.tick(full=True)
+    check("and it is said that the firewall does nothing", "Operation not permitted" in modes.problems.get("internet", ""), modes.problems)
+    del modes.firewall.run
+    modes.tick(full=True)
+    check("until it does", "internet" not in modes.problems and Kernel.holds()[0] == [IPAD, LAPTOP], (modes.problems, Kernel.holds()))
+    modes.firewall.leave()
+    modes.tick(full=True)
+    check("an app that ends leaves nobody without internet", "chain forward" not in Kernel.table, Kernel.table)
 
     print("Someone changes the app's work in AdGuard")
     # On a profile with settings of its own; the others follow AdGuard's.
@@ -313,51 +455,54 @@ def days(seed: int) -> None:
                 modes.adguard_problems = modes.read_network = dict
                 device = server.new_entry(IPAD, "iPad", "adguard")
                 modes.state["devices"] = [device]
+                track = ("profile", "internet")[run % 2]
+                usual, *special = ("adguard", "study", "adguard-off") if track == "profile" else ("on", "off")
+                plan = server.plan_of(device, track)
                 # `outside`: last chosen outside a period. `taken`: a period has begun
                 # and put the device on its profile; one that was already running when
                 # the schedule was changed has not. `timer`: until when one runs.
-                outside, story, taken, timer = "adguard", [], False, 0.0
+                outside, story, taken, timer = usual, [], False, 0.0
                 for _ in range(40):
                     changed = clock[0]
                     for _ in range(rng.choice((1, 3, 9, 24, 67))):
                         clock[0] += 600
                         modes.tick(full=False)
                     on = modes.state["schedules_on"]
-                    running = modes.in_period(device)
+                    running = modes.in_period(device, track)
                     if on:
-                        begun = running and server.around(modes.schedule_of(device), clock[0])[0][0] > changed
+                        begun = running and server.around(modes.schedule_of(device, track), clock[0])[0][0] > changed
                         taken = running and (taken or begun)
-                    if not taken and timer <= clock[0] and device["mode"] != outside:
-                        bad = f"on {device['mode']} instead of {outside} after {story[-6:]}"
+                    if not taken and timer <= clock[0] and plan["mode"] != outside:
+                        bad = f"on {plan['mode']} instead of {outside} after {story[-6:]}"
                         break
                     what = rng.choice(("hand", "hand", "timer", "edit", "switch", "wait", "wait", "wait"))
                     if what == "hand":
-                        mode, timer = rng.choice(("study", "adguard", "adguard-off")), 0
-                        modes.set_modes([{"mac": IPAD, "mode": mode}])
+                        mode, timer = rng.choice((usual, *special)), 0
+                        modes.set_modes([{"mac": IPAD, "mode": mode}], track)
                         if not (on and running and taken):
                             outside, taken = mode, False
                     elif what == "timer" and not taken and timer <= clock[0]:
                         timer = clock[0] + 60 * rng.choice((30, 120, 600))
-                        mode = rng.choice([i for i in ("study", "adguard", "adguard-off") if i != outside])
-                        modes.set_modes([{"mac": IPAD, "mode": mode, "minutes": (timer - clock[0]) / 60}])
+                        mode = rng.choice([i for i in (usual, *special) if i != outside])
+                        modes.set_modes([{"mac": IPAD, "mode": mode, "minutes": (timer - clock[0]) / 60}], track)
                     elif what == "edit":
                         a, b = sorted(rng.sample(range(0, 1440, 30), 2))
-                        changes = [{"at": a, "mode": rng.choice(("study", "adguard-off"))}, {"at": b, "mode": None}]
-                        modes.set_schedule({"mac": "all", "changes": rng.choice((changes, []))})
+                        changes = [{"at": a, "mode": rng.choice(special)}, {"at": b, "mode": None}]
+                        modes.set_schedule({"track": track, "mac": "all", "changes": rng.choice((changes, []))})
                     elif what == "switch":
                         modes.switch_schedules(not on)
-                    story.append((time.strftime("%a %H:%M", time.localtime(clock[0])), what, device["mode"], modes.state["schedule"]))
-                    if modes.state["schedules_on"] and not modes.in_period(device):
+                    story.append((time.strftime("%a %H:%M", time.localtime(clock[0])), what, plan["mode"], modes.state[server.TRACKS[track]]))
+                    if modes.state["schedules_on"] and not modes.in_period(device, track):
                         taken = False
-                    if not taken and timer <= clock[0] and device["mode"] != outside:
-                        bad = f"on {device['mode']} instead of {outside} right after {story[-4:]}"
+                    if not taken and timer <= clock[0] and plan["mode"] != outside:
+                        bad = f"on {plan['mode']} instead of {outside} right after {story[-4:]}"
                         break
                 if bad:
                     bad = f"run {run}: {bad}"
                     break
     finally:
         server.time.time = real
-    check("16,000 steps: outside a period, the profile last chosen outside one", not bad, bad)
+    check("16,000 steps: outside a period, the profile or internet last chosen outside one", not bad, bad)
 
 
 def login(test: agh.TestAGH, folder: Path) -> None:

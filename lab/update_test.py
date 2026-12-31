@@ -50,6 +50,7 @@ class Fake(updater.Router):
     published, cut_at, done = 6, None, 0  # the versions up to this one are on GitHub
     broken: dict[int, str] = {}  # noqa: RUF012  number -> "settings", "start", "later" or "updater"
     offline, waits, previews = False, True, "0"
+    stopped_first = True  # by the service of its own version
 
     def __init__(self) -> None:
         self.runs: int | None = None
@@ -96,6 +97,7 @@ class Fake(updater.Router):
 
     def place(self, folder: Path) -> None:
         self.step()
+        Fake.stopped_first = Fake.stopped_first and self.runs is None
 
     def restart(self) -> None:
         self.step()
@@ -284,6 +286,7 @@ def main() -> int:
         what_counts()
         bad_versions()
         power_cuts()
+    check("each version was stopped before its service was replaced", Fake.stopped_first)
     print(f"\n{failures} failed")
     return 1 if failures else 0
 

@@ -6,7 +6,7 @@
 """Test AdGuard Profiles against a private AdGuard Home, on loopback only.
 
 Addresses in 127.0.1.0/24 stand for the router's own network and 127.0.0.5 for
-the router's own lookups. Files stand for its lists of devices, and a script for ubus. Every profile is checked by asking AdGuard for names as the device.
+the router's own lookups. Files stand for its lists of devices, scripts for ubus and nft. Every profile is checked by asking AdGuard for names as the device.
 
     ./app_test.py                 the checks
     ./app_test.py --shots DIR     also use the pages in a browser, with pictures
@@ -37,6 +37,7 @@ from rule_forms import fake_upstream
 from rules import ROOT
 
 sys.path.insert(0, str(ROOT / "app"))
+import activity
 import server as server_app
 
 APP = ROOT / "app" / "server.py"
@@ -82,13 +83,17 @@ class App:
         ubus.write_text(f'#!/bin/sh\necho "$@" >>{state}/ubus.log\n[ ! -e {state}/ubus-refuses ] || {{ echo "Permission denied" >&2; exit 4; }}\n'
                         f'! grep -qs check {self.run}/request || rm {self.run}/request\n')
         ubus.chmod(0o755)
+        self.nft, self.table = state / "bin/nft", state / "firewall/table"
+        self.table.parent.mkdir()
+        self.nft.write_text(f'#!/bin/sh\nexec /usr/bin/python3 -B {ROOT}/lab/fake_nft.py {self.table.parent} "$@"\n')
+        self.nft.chmod(0o755)
         self.start()
 
     def command(self, action: str) -> None:
         subprocess.run(["/usr/bin/python3", str(APP), action], env=self.env(), check=True)
 
     def env(self) -> dict[str, str]:
-        return {"PATH": f"{self.state}/bin:/usr/bin", "PYTHONDONTWRITEBYTECODE": "1", "APP_STATE": str(self.state / "state.json"),
+        return {"PATH": f"{self.state}/bin:/usr/bin", "NFT": str(self.nft), "PYTHONDONTWRITEBYTECODE": "1", "APP_STATE": str(self.state / "state.json"),
                "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": self.server.user,
                "ADGUARD_PASSWORD": self.server.password, "LAN": "127.0.1.1/24",
                "APP_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
@@ -153,6 +158,7 @@ def run(server: agh.TestAGH, app: App) -> None:
     print("Access")
     check("no state without logging in", app.call("/api/state")[0] == 401)
     check("no changes without logging in", app.call("/api/devices/put", {"mac": IPAD[0], "name": "X"})[0] == 401)
+    check("nor any for the internet, before anything else", app.call("/api/modes", {"track": "internet", "changes": []})[0] == 401)
     check("wrong password refused", app.call("/api/login", {"password": "wrong"})[0] == 401)
     check("a form post from another site is refused",
           app.call("/api/login", {"password": PASSWORD}, headers={"Content-Type": "text/plain"})[0] == 415)
@@ -193,7 +199,7 @@ def run(server: agh.TestAGH, app: App) -> None:
     check("the device's own page shows its mode",
           app.call("/api/device", source=IPAD[1])[1] == {"known": True, "name": "Blue iPad", "next": None, "profile": {
               "id": "study", "name": "Study", "says": "A short list of sites, and nothing else.",
-              "color": "#17594a", "picture": "/pictures/book.svg", "own": False}})
+              "color": "#17594a", "picture": "/pictures/book.svg", "own": False}, "internet": {"mode": "on", "next": None}})
     check("the parent's page gives the setup page's address", state["setup_url"] == f"http://127.0.1.1:{app.port}/setup", state["setup_url"])
     check("and that opens", "Set up this device" in app.call("/setup")[1]["page"])
 
@@ -375,6 +381,209 @@ def run(server: agh.TestAGH, app: App) -> None:
     app.call("/api/devices/remove", {"mac": ipad})
     left = {c["name"] for c in server.api("clients")["clients"]}
     check("removing a device removes only its client", names - left == {"Red iPad"} and "Printer" in left, left)
+
+
+def counted(app: App, *rows: tuple[str, str | None, str, int]) -> None:
+    """What the firewall's counters say from now on. Waits until the app has read them."""
+    (app.table.parent / "counters").write_text(json.dumps(rows))
+    time.sleep(server_app.COUNT_SECONDS + 1)
+
+
+def online(server: agh.TestAGH, app: App) -> None:
+    """The internet of each device, apart from its profile, and what the devices did."""
+    print("The internet")
+    app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
+    for (mac, _), name in ((IPAD, "Net iPad"), (LAPTOP, "Net laptop")):
+        app.call("/api/devices/put", {"mac": mac, "name": name, "mode": "adguard"})
+    ipad, laptop = IPAD[0], LAPTOP[0]
+
+    def shut() -> tuple[list[str], list[str] | None]:
+        """Who is off, and who is known if all others are off."""
+        text = app.table.read_text()
+        macs = lambda name: sorted(re.findall(r"[0-9a-f:]{17}", re.search(rf"set {name} {{.*", text)[0]))
+        return macs("off"), macs("known") if "!= @known goto refuse" in text else None
+
+    def change(*changes: dict) -> tuple[int, dict]:
+        return app.call("/api/modes", {"track": "internet", "changes": list(changes)})
+
+    check("at first everyone has it", shut() == ([], None), shut())
+    status, state = change({"mac": ipad, "mode": "off"})
+    device = lambda mac: next(d for d in app.call("/api/state")[1]["devices"] if d["mac"] == mac)
+    check("off for one", status == 200 and shut() == ([ipad], None) and device(ipad)["internet"]["mode"] == "off", (status, shut()))
+    check("its profile is as before, and switches meanwhile", device(ipad)["mode"] == "adguard"
+          and app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "study"}]})[0] == 200 and shut() == ([ipad], None))
+    expect(server, "the iPad then", IPAD[1], "study")
+    check("the device's own page says it", app.call("/api/device", source=IPAD[1])[1]["internet"] == {"mode": "off", "next": None})
+    change({"mac": "others", "mode": "off"})
+    check("off for everything else: only those that are set up are known", shut() == ([ipad], sorted([ipad, laptop])), shut())
+    app.call("/api/devices/put", {"mac": PHONE[0], "name": "Net phone"})
+    check("a device that is set up then gets it", shut() == ([ipad], sorted([ipad, laptop, PHONE[0]])), shut())
+    app.call("/api/devices/remove", {"mac": PHONE[0]})
+    check("and loses it when it is removed", shut() == ([ipad], sorted([ipad, laptop])), shut())
+    change({"mac": ipad, "mode": "on"}, {"mac": "others", "mode": "on"})
+    check("on again", shut() == ([], None), shut())
+    for bad in ({"mac": ipad, "mode": "study"}, {"mac": ipad, "mode": "off", "then": "adguard", "minutes": 5}, {"mac": "nobody", "mode": "off"}):
+        check(f"refused: {bad}", change(bad)[0] in (400, 404) and shut() == ([], None))
+    check("a kind that is not there is refused", app.call("/api/modes", {"track": "power", "changes": [{"mac": ipad, "mode": "off"}]})[0] == 400)
+    refuses = app.table.parent / "refuses"
+    refuses.write_text("Error: Could not process rule: Operation not permitted")
+    status, said = change({"mac": ipad, "mode": "off"})
+    check("a firewall that refuses is named, with its reason", status == 500 and "Operation not permitted. Nothing was changed" in said["error"], said)
+    refuses.unlink()
+    check("and nothing is changed", device(ipad)["internet"]["mode"] == "on" and shut() == ([], None))
+    app.state.chmod(0o500)
+    status, said = change({"mac": ipad, "mode": "off"})
+    app.state.chmod(0o700)
+    check("nor when it cannot be saved", status == 500 and shut() == ([], None) and device(ipad)["internet"]["mode"] == "on", (status, said, shut()))
+
+    print("Its timers and schedules")
+    now = change({"mac": ipad, "mode": "off", "until": time.time() + 3})[1]["devices"][0]["internet"]
+    check("a timer goes back to on", now["then"] == "on" and now["next"]["mode"] == "on" and shut() == ([ipad], None), now)
+    time.sleep(5)
+    check("and does", shut() == ([], None) and device(ipad)["internet"]["mode"] == "on")
+    if time.localtime().tm_sec > 50:
+        time.sleep(12)
+    soon = (time.localtime().tm_hour * 60 + time.localtime().tm_min + 1) % 1440
+    night = [{"at": soon, "mode": "off"}, {"at": (soon + 600) % 1440, "mode": None}]
+    app.call("/api/schedule", {"track": "internet", "mac": "all", "changes": night})
+    app.call("/api/schedule", {"track": "internet", "mac": laptop, "follows": False, "changes": []})
+    state = app.call("/api/state")[1]
+    check("the house's internet schedule is not that of the profiles", state["internet_schedule"] == sorted(night, key=lambda c: c["at"]) and state["schedule"] == [], state["internet_schedule"])
+    check("a schedule with a profile in it is refused", app.call("/api/schedule", {"track": "internet", "mac": "all", "changes": [{"at": 5, "mode": "study"}]})[0] == 400)
+    time.sleep(62 - time.localtime().tm_sec)
+    check("at the time, off for those that follow it", shut() == ([ipad], None), shut())
+    check("and no profile changes", (device(ipad)["mode"], device(laptop)["mode"]) == ("study", "adguard"))
+    change({"mac": ipad, "mode": "on"})
+    time.sleep(2)
+    check("on by hand, it stays on", shut() == ([], None))
+    app.call("/api/schedule", {"track": "internet", "mac": "all", "changes": []})
+    log = [(e["about"][0], e["what"], e["by"]) for e in app.call("/api/history")[1]["history"]]
+    for entry in (("Net iPad", "Internet off", "House schedule"), ("Net iPad", "Internet on", "Timer"), ("Everything else", "Internet off", "From 127.0.0.9"),
+                  ("Net laptop", "Its internet schedule is off", "From 127.0.0.9")):
+        check(f"the history has: {', '.join(entry)}", entry in log, log[:12])
+    check("and the schedule in words", any(a == "House internet schedule" and w.startswith("nothing → internet off {m:") for a, w, _ in log), log[:12])
+
+    print("The app stops, crashes and starts")
+    change({"mac": ipad, "mode": "off"})
+    app.stop()
+    check("stopped, it leaves nobody shut out", not app.table.exists())
+    app.start()
+    time.sleep(FIRST_ROUND)
+    check("started, it does what was set", shut() == ([ipad], None), shut())
+    app.proc.kill()
+    app.proc.wait()
+    check("a crash changes nothing", shut() == ([ipad], None))
+    app.start()
+    time.sleep(FIRST_ROUND)
+    app.table.unlink()
+    time.sleep(server_app.COUNT_SECONDS + 2)
+    check("a table that was taken out comes back", shut() == ([ipad], None))
+    app.stop()
+    old = json.loads((app.state / "state.json").read_text())
+    for entry in (*old["devices"], old["others"]):
+        del entry["internet"]
+    del old["internet_schedule"]
+    (app.state / "state.json").write_text(json.dumps(old))
+    app.start()
+    time.sleep(FIRST_ROUND)
+    check("devices from an earlier version have the internet", shut() == ([], None) and device(ipad)["internet"]["mode"] == "on", app.call("/api/state")[1]["problems"])
+
+    print("What the devices did")
+    use = lambda mac: app.call("/api/traffic?" + f"who={mac}&tier=minute")[1]
+    total = lambda mac: (sum(use(mac)["down"]), sum(use(mac)["up"]))
+    before = {who: total(who) for who in (ipad, laptop, "others", "all")}
+    more = lambda who: tuple(now - was for now, was in zip(total(who), before[who], strict=True))
+    (app.table.parent / "counters").write_text("[]")
+    counted(app, ("up4", ipad, IPAD[1], 1000), ("down4", None, IPAD[1], 50_000), ("up6", ipad, "2001:db8::1", 10), ("down6", None, "2001:db8::1", 500),
+            ("up4", PHONE[0], PHONE[1], 7), ("down4", None, PHONE[1], 70), ("down4", None, "127.0.1.99", 9999))
+    check("received and sent, by IPv4 and IPv6", more(ipad) == (50_500, 1010), more(ipad))
+    check("those nobody set up are together, one that sent nothing waits", more("others") == (70, 7), more("others"))
+    counted(app, ("up4", ipad, IPAD[1], 1500), ("down4", None, IPAD[1], 90_000))
+    check("only what is new counts, and one that ran out and starts again", more(ipad) == (90_500, 1510), more(ipad))
+    check("all together", more("all") == (90_570, 1517), more("all"))
+    today = device(ipad)["use"]
+    check("the list has today's and now", today["today"] == sum(total(ipad)) and today["down"] > 2000, today)
+    was = {who: total(who) for who in (ipad, laptop)}
+    counted(app, ("up4", laptop, IPAD[1], 100), ("up4", ipad, IPAD[1], 1500), ("down4", None, IPAD[1], 91_000))
+    got = {who: tuple(now - then for now, then in zip(total(who), was[who], strict=True)) for who in was}
+    check("an address that goes to another device counts for that one, once", got == {ipad: (0, 0), laptop: (1000, 100)}, got)
+    before["all"] = tuple(n + m for n, m in zip(before["all"], (1000, 100), strict=True))
+    change({"mac": ipad, "mode": "off"})
+    app.stop()
+    app.start()
+    time.sleep(FIRST_ROUND)
+    check("a restart of the app keeps the numbers", more(ipad) == (90_500, 1510), more(ipad))
+    change({"mac": ipad, "mode": "on"})
+    for bad in ("who=nobody&tier=minute", f"who={ipad}&tier=year"):
+        check(f"refused: {bad}", app.call(f"/api/traffic?{bad}")[0] in (400, 404))
+    check("not without logging in", app.call(f"/api/traffic?who={ipad}&tier=minute", headers={"Cookie": ""})[0] == 401
+          and app.call(f"/api/lookups?who={ipad}", headers={"Cookie": ""})[0] == 401)
+
+    print("What was looked up")
+    app.call("/api/modes", {"changes": [{"mac": ipad, "mode": "study"}, {"mac": laptop, "mode": "adguard"}, {"mac": "others", "mode": "adguard"}]})
+    expect(server, "the iPad", IPAD[1], "study")
+    expect(server, "the laptop", LAPTOP[1], "adguard")
+    for name, source in ((SCHOOL, IPAD[1]), (GAME, IPAD[1]), (AD, LAPTOP[1]), ("www.reddit.com", LAPTOP[1]), ("net-laptop.example", IPAD[1]), ("phone.example", PHONE[1]),
+                         ("router.example", OUTSIDE)):
+        answer(server, name, source)
+    look = lambda who, more="": app.call(f"/api/lookups?who={who}{more}")[1]
+    latest = lambda who: {line["site"]: line["why"] for line in reversed(look(who)["lines"])}
+    mine = latest(ipad)
+    check("one device's own, and why", mine.get(SCHOOL) == "" and mine.get(GAME) == "By its profile", mine)
+    theirs = latest(laptop)
+    check("another's, with the list and the service that blocked", theirs.get(AD) == "By a filter list" and theirs.get("www.reddit.com") == "Blocked service: Reddit"
+          and "net-laptop.example" not in theirs, theirs)
+    lines = look("all")["lines"]
+    check("all together, with whose, but not the router's own", {("Net iPad", GAME), ("Everything else", "phone.example")} <= {(x["who"], x["site"]) for x in lines}
+          and "router.example" not in {x["site"] for x in lines})
+    check("which of those nobody set up", next(x for x in lines if x["site"] == "phone.example")["host"] == "Pixel", lines[:3])
+    only = look(ipad, "&blocked=1")["lines"]
+    check("only the blocked", only and all(x["why"] for x in only) and GAME in {x["site"] for x in only}, only[:3])
+    for _ in range(1300):
+        answer(server, SCHOOL, IPAD[1])
+    check("the same site many times is one line a minute", 1 <= len([x for x in look(ipad)["lines"] if x["site"] == SCHOOL and x["times"] > 100]) <= 3, look(ipad)["lines"][:3])
+    seen, older, rounds = set(), "", 0
+    while rounds < 20:
+        part = look(laptop, f"&older={older}" if older else "")
+        seen |= {x["site"] for x in part["lines"]}
+        rounds, older = rounds + 1, part["older"].replace("+", "%2B")
+        if not older:
+            break
+    check("further back, page by page, to the end", AD in seen and not older, (rounds, older))
+    check("a place that is none is refused", app.call(f"/api/lookups?who={ipad}&older=x%26search=y")[0] == 400)
+    quiet = server.api("querylog/config")
+    server.api("querylog/config/update", quiet | {"enabled": False}, "PUT")
+    status, said = app.call(f"/api/lookups?who={ipad}")
+    check("AdGuard without a log is said, with what to do", status == 400 and "keeps no log" in said["error"], said)
+    server.api("querylog/config/update", quiet | {"enabled": True, "anonymize_client_ip": True}, "PUT")
+    answer(server, SCHOOL, IPAD[1])
+    status, said = app.call(f"/api/lookups?who={ipad}")
+    check("so is one that hides the devices", status == 400 and "Anonymize client IP" in said["error"], said)
+    activity.count(server.api, activity.Traffic(app.state / "none"), {})
+    server.api("querylog/config/update", quiet | {"enabled": True, "anonymize_client_ip": False}, "PUT")
+    row = {"time": "2026-10-20T12:00:00+02:00", "reason": "NotFilteredNotFound", "client_info": None}
+    asked = []
+    late = activity.Traffic(app.state / "none")
+    late.counted = 1.0
+    activity.count(lambda path: asked.append(path) or {"data": [row], "oldest": "" if len(asked) > 1 else row["time"]}, late, {})
+    check("east of Greenwich the count goes on to the next page", asked[1:] and asked[1].endswith("%2B02%3A00"), asked)
+
+    counts = activity.Traffic(app.state / "none")
+    owners = {"Net iPad": ipad, "Net laptop": laptop, "Everything else": "others"}
+    activity.count(server.api, counts, owners)
+    check("what was there before the first look is not counted", not counts.rings)
+    for name, source in ((GAME, IPAD[1]), (GAME, IPAD[1]), (SCHOOL, IPAD[1]), (AD, LAPTOP[1])):
+        answer(server, name, source)
+    activity.count(server.api, counts, owners)
+    activity.count(server.api, counts, owners)
+    numbers = {who: [sum(counts.show(who, "quarter")[k]) for k in ("lookups", "blocked")] for who in (ipad, laptop, "all")}
+    check("each lookup is counted once", numbers == {ipad: [3, 2], laptop: [1, 1], "all": [4, 3]}, numbers)
+    ring = activity.Ring(60, 5, 1)
+    for at, n in ((600, 1), (610, 2), (660, 4), (840, 8)):
+        ring.add(at, [n])
+    check("a ring of minutes drops what is older", (ring.show(840)[0], ring.show(960)[0], ring.show(9000)[0]) == ([3, 4, 0, 0, 8], [0, 0, 8, 0, 0], [0] * 5))
+    for mac in (ipad, laptop):
+        app.call("/api/devices/remove", {"mac": mac})
 
 
 def speed(app: App) -> None:
@@ -720,6 +929,241 @@ def password_shots(page: object, shot: object) -> None:
     page.click("#change-password")
     attempt("abcdef", PASSWORD, PASSWORD)
     page.wait_for_selector("dialog:not([open])", state="attached")
+
+
+def online_shots(app: App, folder: Path, page: object, shot: object) -> None:
+    """The internet's switches, and the page of what a device did, from numbers that are made up."""
+    print("The internet and what a device did, in a browser")
+    said = lambda text: page.wait_for_selector(f"#toast:has-text('{text}')")
+    laptop = next(d for d in app.call("/api/state")[1]["devices"] if d["name"] == "Family laptop")["mac"]
+    card = f".device:has([data-net='{laptop}'])"
+    page.route("**/api/modes", lambda route: (page.wait_for_timeout(1000), route.continue_()))
+    page.click(f"{card} [data-net]")
+    page.wait_for_selector(f"{card} [data-net].busy[aria-checked=false]")
+    page.wait_for_timeout(300)
+    colours = page.evaluate("[...document.querySelectorAll('.device')].map(c => [c.querySelector('[data-net]').getAttribute('aria-checked'), getComputedStyle(c).backgroundColor])")
+    check("a card has the colour of its internet, before the answer is there", len({c for _, c in colours}) == 2 and len({tuple(c) for c in colours}) == 2, colours)
+    said("Family laptop: Internet off")
+    page.unroute("**/api/modes")
+    page.locator(card).scroll_into_view_if_needed()
+    shot("home-offline")
+    check("the card says it, and all together that one is off", "Off" in page.inner_text(f"{card} [data-net]") and "Off for 1 of 3" in page.inner_text("#net-all"), page.inner_text("#net-all"))
+    page.click("#toast button:has-text('Undo')")
+    page.wait_for_selector(f"{card} [data-net][aria-checked=true]")
+    page.click(f"{card} .name")
+    page.click("#tab-internet")
+    page.wait_for_selector(".state[data-is=on]")
+    page.click("#one-when")
+    check("its timer is off for a while, then on", "Internet off for a while" in page.inner_text("#sheet"), page.inner_text("#sheet"))
+    page.click("[data-m='60']")
+    shot("one-internet-timer")
+    page.click("[data-way=on]")
+    check("or on for a while, then off", "Internet on for a while" in page.inner_text("#sheet"))
+    page.click("[data-way=off]")
+    page.click("#start")
+    page.wait_for_selector(".state[data-is=off]:has-text('then on')")
+    page.click("#plan-internet")
+    page.click("#more")
+    check("the first period is a night without internet", page.input_value("#paint") == "off" and "10:00 PM to 7:00 AM" in page.inner_text(".zone-edit h3"))
+    shot("one-internet-plan")
+    page.click("#save-plan")
+    page.wait_for_selector("#sheet:not([open])", state="attached")
+    page.evaluate("document.getElementById('toast').innerHTML = ''; scrollTo(0, 0)")
+    shot("one-internet-off")
+    page.emulate_media(color_scheme="dark")
+    page.set_viewport_size({"width": 320, "height": 640})
+    shot("one-internet-small-dark")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.emulate_media(color_scheme="light")
+    page.go_back()
+    nets = lambda: {d["name"]: (d["internet"]["mode"], d["internet"]["until"]) for d in app.call("/api/state")[1]["devices"]}
+    page.click("#net-all")
+    page.wait_for_selector("#sheet:has-text('Internet off for all your devices?')")
+    check("with one off, all together asks before it cuts off the others, and says which", "Off already: Family laptop" in page.inner_text("#sheet")
+          and "Family laptop" not in page.inner_text("#sheet .warn"), page.inner_text("#sheet"))
+    before = nets()
+    page.click("#sheet .actions [data-close]")
+    check("Cancel leaves all as it was", nets() == before, nets())
+    app.call("/api/modes", {"track": "internet", "changes": [{"mac": laptop, "mode": "off"}]})
+    page.reload()
+    page.click("#net-all")
+    page.set_viewport_size({"width": 320, "height": 640})
+    shot("all-offline-small")
+    page.set_viewport_size({"width": 390, "height": 844})
+    shot("all-offline")
+    page.click("[data-off='30']")
+    said("All your devices: Internet off until")
+    now = nets()
+    check("a time for all does not turn on one that was off for good", now.pop("Family laptop") == ("off", None) and all(m == "off" and u for m, u in now.values()), nets())
+    page.click("#net-all")
+    said("Internet on")
+    page.click("#net-all")
+    page.wait_for_selector("#sheet .warn:has-text('Family laptop')")
+    page.click("[data-off='']")
+    said("All your devices: Internet off")
+    check("without a time all stay off", set(nets().values()) == {("off", None)}, nets())
+    page.click("#name-all")
+    page.click("#tab-internet")
+    page.click("#one .box .toggle >> nth=0")
+    page.wait_for_selector("#one .box .toggle[aria-checked=true]:not(.busy)")
+    page.go_back()
+    page.click("#net-all")
+    page.click("[data-all-on]")
+    said("All your devices: Internet on")
+    check("or all go on from there", {m for m, _ in nets().values()} == {"on"}, nets())
+    page.click("#net-all")
+    page.click("[data-off='30']")
+    said("All your devices: Internet off until")
+    page.click("#name-all")
+    page.click("#tab-internet")
+    check("each device has a row", page.locator("#one .box .toggle[aria-checked=false]").count() == 3)
+    page.evaluate("document.getElementById('toast').innerHTML = ''")
+    shot("all-internet")
+    page.click("#one-net-all")
+    page.wait_for_selector("#one-net-all[aria-checked=true]")
+
+    # Two weeks of an evening's use, as the app would have it in its file.
+    app.stop()
+    file = app.run / "traffic.json"
+    data = json.loads(file.read_text())
+    now = int(time.time())
+    data["since"] = now - 9 * 86400
+    for (mac, _), size in ((IPAD, 1.0), (LAPTOP, 3.0)):
+        rings = {name: [now // step, *([0] * count for _ in range(kinds))] for name, (step, count, kinds) in activity.TIERS.items()}
+        for name, (step, count, kinds) in activity.TIERS.items():
+            for back in range(count):
+                at = now // step - back
+                hour = time.localtime(at * step).tm_hour
+                busy = (at * 7919 % 13) / 13 * (3 if 15 <= hour < 22 else .3 if hour > 6 else .02) * size
+                if at * step > data["since"]:
+                    spent = step if back else now % step  # of the one that is running
+                    values = [busy * 250_000 * spent, busy * 20_000 * spent, busy * spent / 9, busy * spent / 60][:kinds]
+                    for row, value in enumerate(values):
+                        rings[name][1 + row][at % count] = int(value)
+        data["rings"][mac] = rings
+    file.write_text(json.dumps(data))
+    app.start()
+    time.sleep(FIRST_ROUND)
+    for name in (SCHOOL, GAME, GAME, AD, "video.example"):
+        for source in (IPAD[1], LAPTOP[1], PHONE[1], "127.0.1.14"):
+            answer(app.server, name, source)
+    page.route("**/api/traffic*", lambda route: (page.wait_for_timeout(700), route.continue_()))
+    page.click("#tab-activity")
+    page.wait_for_selector("#graph .wait")
+    shot("activity-loading")
+    page.wait_for_selector(".graph path.down.fill")
+    page.unroute_all(behavior="ignoreErrors")  # the page asks again now and then
+    page.wait_for_selector("#lines li")
+    shot("all-activity")
+    page.screenshot(path=folder / "all-activity-full.png", full_page=True)
+    page.locator("#users .line", has_text="Family laptop").click()
+    page.wait_for_selector("#one h1:has-text('Family laptop')")
+    page.wait_for_selector(".graph path.down.fill")
+    page.wait_for_selector("#lines li")
+    shown = lambda: page.evaluate("[act_.view.from, act_.view.to]")
+    long = lambda: shown()[1] - shown()[0]
+    says = lambda: page.inner_text("#graph-says")
+    check("six hours at first, up to now", abs(long() - 21600) < 2 and page.locator("#to-now").is_hidden(), shown())
+    page.click("[data-range='1209600']")
+    page.wait_for_timeout(200)
+    check("two weeks, and since when it counts", abs(long() - 14 * 86400) < 2 and "Counted since" in says(), says())
+    shot("one-activity-weeks")
+    page.click("[data-range='3600']")
+    page.wait_for_timeout(200)
+    check("an hour, minute by minute", "1 minute" in says(), says())
+    page.click("[data-range='86400']")
+    page.wait_for_timeout(200)
+    box = page.locator(".graph").bounding_box()
+    middle = box["y"] + 100
+    touch = page.context.new_cdp_session(page)
+
+    def fingers(*steps: list[float]) -> None:
+        """One or two fingers, at these places across the graph."""
+        for i, step in enumerate(steps):
+            touch.send("Input.dispatchTouchEvent", {"type": "touchMove" if i else "touchStart", "touchPoints": [
+                {"x": box["x"] + x * box["width"], "y": middle, "id": n} for n, x in enumerate(step)]})
+        touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_timeout(200)
+
+    before = shown()
+    fingers([.2], [.4], [.7])
+    check("a finger drags it into the past", abs(before[0] - shown()[0] - 43200) < 2500 and abs(long() - 86400) < 2, (before, shown()))
+    check("and a button leads back", page.locator("#to-now").is_visible())
+    fingers([.4, .6], [.3, .7], [.2, .8])
+    check("two fingers zoom in", 86400 / 3.4 < long() < 86400 / 2.6, long())
+    fingers([.5])
+    check("without a frame around it", page.evaluate("getComputedStyle(document.querySelector('.graph')).outlineStyle") == "none")
+    check("a tap reads one moment", "Now" not in page.inner_text("#read") and page.locator(".graph .mark").count() == 1, page.inner_text("#read"))
+    shot("one-activity-read")
+    page.click("#to-now")
+    page.wait_for_timeout(200)
+    check("back at now", page.locator("#to-now").is_hidden())
+    page.focus(".graph")
+    page.keyboard.press("-")
+    page.keyboard.press("ArrowLeft")
+    page.wait_for_timeout(200)
+    check("keys zoom and read as well", long() > 86400 / 3 and page.locator(".graph .mark").count() == 1)
+    page.click("#numbers summary")
+    page.wait_for_selector("#numbers tbody tr:nth-child(6)")
+    check("the same as a table", True)
+    page.click("#numbers summary")
+    page.click("[data-only='1']")
+    page.wait_for_selector("#lines li")
+    check("only what was blocked", page.locator("#lines li").count() == page.locator("#lines .why").count(), page.inner_text("#lines"))
+    page.click("[data-range='86400']")
+    page.evaluate("scrollTo(0, 0)")
+    shot("one-activity")
+    page.screenshot(path=folder / "one-activity-full.png", full_page=True)
+    line = lambda site: {"at": 1, "site": site, "why": "", "times": 1, "who": "x", "ip": "", "safe": False}
+    held = []
+    page.route("**/api/lookups*", lambda route: held.append(route) if "older=T" in route.request.url else route.fulfill(
+        json={"lines": [line("new.example")], "older": "T", "until": 1}))
+    page.evaluate("loadLog(false)")
+    page.wait_for_selector("#lines:has-text('new.example')")
+    page.click("#more-lines")
+    page.wait_for_timeout(200)
+    page.evaluate("loadLog(false)")
+    page.wait_for_timeout(200)
+    held[0].fulfill(json={"lines": [line("old.example")], "older": "", "until": None})
+    page.wait_for_timeout(200)
+    check("an answer that is overtaken is left out", page.locator("#lines li").count() == 1 and page.locator("#more-lines").count() == 1, page.inner_text("#lines"))
+    page.unroute_all(behavior="ignoreErrors")
+    page.route("**/api/lookups*", lambda route: route.fulfill(status=502, json={"error": "AdGuard is not answering"}))
+    page.click("[data-only='']")
+    page.wait_for_selector("#lines:has-text('AdGuard is not answering')")
+    page.unroute_all(behavior="ignoreErrors")
+    page.click("#lines button:has-text('Try again')")
+    page.wait_for_selector("#lines li")
+    page.emulate_media(color_scheme="dark")
+    page.set_viewport_size({"width": 320, "height": 640})
+    page.wait_for_timeout(300)
+    shot("one-activity-small-dark")
+    page.evaluate("document.getElementById('log').scrollIntoView()")
+    shot("one-log-small-dark")
+    small = [b.evaluate("e => e.getBoundingClientRect().height") for b in page.locator("#one button:visible").all()]
+    check("its buttons are at least 44 px high", min(small) >= 44, small)
+    page.emulate_media(color_scheme="light")
+    page.set_viewport_size({"width": 1280, "height": 860})
+    page.evaluate("scrollTo(0, 0)")
+    page.wait_for_timeout(300)
+    shot("one-activity-computer")
+    wide = page.locator(".graph").bounding_box()
+    page.mouse.move(wide["x"] + wide["width"] / 2, wide["y"] + 90)
+    before = long()
+    page.mouse.wheel(0, -400)
+    page.wait_for_timeout(200)
+    check("the wheel zooms, and pointing reads", long() < before and page.locator(".graph .mark").count() == 1, (before, long()))
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.go_back()  # to all the devices
+    page.wait_for_selector("#one h1:has-text('All your devices')")
+    page.go_back()
+    page.wait_for_selector("#home:not([hidden])")
+    page.click("#name-others")
+    page.click("#tab-activity")
+    page.wait_for_selector("#lines li:has-text('Chromebook')")
+    shot("others-activity")
+    page.go_back()
+    page.wait_for_selector("#home:not([hidden])")
 
 
 def update_shots(app: App, status: dict, page: object, shot: object) -> None:
@@ -1165,11 +1609,14 @@ def other_shots(app: App, folder: Path) -> None:
         page.wait_for_selector(".device")
         page.screenshot(path=folder / "other-home.png", full_page=True)
         check("a name with HTML in it is shown as text", "<b>Teen</b>" in page.inner_text("#all"))
-        page.click(".device[data-mode=teen] .day")
+        page.click(".device[data-mode=teen] .name")
+        page.click("#plan-profile")
         page.click("#more")
         page.wait_for_timeout(300)
         page.screenshot(path=folder / "other-plan.png")
         page.click("[data-close]")
+        page.click("#leave-one")
+        page.wait_for_selector("#home:not([hidden])")
         page.click("#to-library")
         for see in ("teen", "night"):
             page.click(f"[data-profile={see}]")
@@ -1350,12 +1797,15 @@ def library_shots(app: App, folder: Path, page: object, shot: object) -> None:
     page.set_viewport_size({"width": 320, "height": 640})
     page.evaluate("document.querySelector('.device').scrollIntoView()")
     shot("small-many-profiles")
-    page.click("#plan-all")
+    page.click("#name-all")
+    page.click("#plan-profile")
     page.select_option("#paint", label="Another profile, no. 7")
     check("a profile is chosen for a time", page.locator("#paint option:checked").inner_text() == "Another profile, no. 7"
           and page.locator(".zone.on.tint").count() > 0)
     shot("small-plan-many-profiles")
     page.click("[data-close]")
+    page.click("#leave-one")
+    page.wait_for_selector("#home:not([hidden])")
     page.evaluate("scrollTo(0, 0)")
     page.click("#to-library")
     page.wait_for_selector("[data-profile=study]")
@@ -1474,7 +1924,10 @@ def shots(app: App, folder: Path, status: dict) -> None:
             page.select_option("#start-on", mode)
             page.click("#device .main")
             page.wait_for_selector(f".device[data-mode={mode}]:has-text('{new}')")
-        page.click("#plan-all")
+        page.click("#name-all")
+        page.wait_for_selector("#one h1:has-text('All your devices')")
+        shot("all-profile")
+        page.click("#plan-profile")
         shot("phone-plan-empty")
         page.click("#more")
         shot("phone-plan")
@@ -1488,7 +1941,9 @@ def shots(app: App, folder: Path, status: dict) -> None:
         check("dragging the start to 9 PM", page.inner_text("#from") == "9:00 PM", page.inner_text("#from"))
         page.click("#save-plan")
         page.wait_for_selector("#sheet:not([open])", state="attached")
-        page.click(".device[data-mode=adguard] .day")
+        page.go_back()
+        page.click(".device[data-mode=adguard] .name")
+        page.click("#plan-profile")
         page.click("#more")
         page.click("#from")
         for key in ("hour='3'", "half='720'"):
@@ -1512,6 +1967,8 @@ def shots(app: App, folder: Path, status: dict) -> None:
         day = next(d for d in app.call("/api/state")[1]["devices"] if d["mode"] == "adguard")["day"]
         check("the device's day joins both schedules", day == [
             {"at": 420, "mode": None}, {"at": 900, "mode": "study"}, {"at": 945, "mode": None}, {"at": 1260, "mode": "study"}], day)
+        page.click("#leave-one")
+        page.wait_for_selector("#home:not([hidden])")
         asked: list[str] = []
 
         def slowly(route: object) -> None:
@@ -1528,6 +1985,20 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.wait_for_selector("#schedules:not(.busy)[aria-checked=false]")
         check("more taps on a button at work do nothing", len(asked) == 1, len(asked))
         page.unroute("**/api/schedules")
+        waiting: list[object] = []
+        page.route("**/api/modes", lambda route: waiting.append(route) if '"internet"' not in route.request.post_data else route.continue_())
+        page.select_option(".device[data-mode=adguard-off] select", "study")
+        page.locator(".device[data-mode=adguard-off] [data-net]").click()
+        page.wait_for_selector(".device[data-mode=adguard-off] [data-net]:not(.busy)[aria-checked=false]")
+        check("one answer leaves alone what another button waits for", page.locator(".device[data-mode=adguard-off] .choose.busy select:disabled").count() == 1
+              and page.input_value(".device[data-mode=adguard-off] select") == "study")
+        waiting[0].continue_()
+        page.wait_for_selector(".device[data-mode=study]:has-text('Pixel') [data-net]:not(.busy)[aria-checked=false]")
+        page.unroute("**/api/modes")
+        page.locator(".device:has-text('Pixel') [data-net]").click()
+        page.wait_for_selector(".device:has-text('Pixel') [data-net]:not(.busy)[aria-checked=true]")
+        page.locator(".device:has-text('Pixel') select").select_option("adguard-off")
+        page.wait_for_selector(".device[data-mode=adguard-off] select:enabled")
         page.route("**/api/modes", lambda route: (page.wait_for_timeout(1500), route.fulfill(status=502, json={"error": "AdGuard is not answering"})))
         page.select_option(".device[data-mode=adguard-off] select", "study")
         page.wait_for_selector(".device[data-mode=adguard-off] .choose.busy select:disabled")
@@ -1545,7 +2016,8 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.wait_for_selector(".device[data-mode=adguard-off]")
         page.click("#schedules")
         page.wait_for_selector("#schedules[aria-checked=true]")
-        page.click(".device[data-mode=adguard-off] .when")
+        page.click(".device[data-mode=adguard-off] .name")
+        page.click("#one-when")
         page.click("[data-m='60']")
         shot("phone-timer")
         page.route("**/api/modes", lambda route: route.abort())
@@ -1554,13 +2026,39 @@ def shots(app: App, folder: Path, status: dict) -> None:
         shot("phone-timer-failed")
         page.unroute("**/api/modes")
         page.click("#toast button:has-text('Try again')")
+        page.wait_for_selector("#one-when:has-text('Until')")
+        page.wait_for_selector("#sheet:not([open])", state="attached")
+        page.click("#leave-one")
         page.wait_for_selector(".device[data-mode=adguard-off] .when:has-text('Until')")
         page.evaluate("document.getElementById('toast').innerHTML = ''; scrollTo(0, 0)")
         shot("phone-home")
         page.screenshot(path=folder / "phone-home-full.png", full_page=True)
+        port = app.server.http_port
+        check("another opens the router's", page.get_attribute("#to-router", "href") == "http://127.0.0.1/", page.get_attribute("#to-router", "href"))
+        check("a button opens AdGuard's own pages", page.get_attribute("#to-adguard", "href") == f"http://127.0.0.1:{port}/", page.get_attribute("#to-adguard", "href"))
         page.locator(".device .name").first.click()
+        shot("one-profile")
+        page.click("#one [data-edit]")
         shot("phone-device")
         page.click("[data-close]")
+        page.click("#leave-one")
+        page.wait_for_selector("#home:not([hidden])")
+        # Chrome's "Desktop site" opens the first address of a place in the history, whatever it was
+        # rewritten to, so none is: the arrow goes back, also after the page was loaded again.
+        here = lambda: page.evaluate("[location.hash, history.length, document.querySelector('#one .pick .on')?.textContent]")
+        page.click("#name-others")
+        page.click("#tab-internet")
+        page.reload()
+        page.wait_for_selector("#one h1")
+        check("loaded again, a device's page is on the same tab", here()[::2] == ["#device/others", "Internet"], here())
+        page.click("#leave-one")
+        page.wait_for_selector("#home:not([hidden])")
+        page.go_forward()
+        page.wait_for_selector("#one:not([hidden])")
+        check("and its arrow went back in the history", here()[::2] == ["#device/others", "Internet"], here())
+        page.click("#leave-one")
+        page.wait_for_selector("#home:not([hidden])")
+        online_shots(app, folder, page, shot)
         library_shots(app, folder, page, shot)
         page.route("**/api/history", lambda route: (page.wait_for_timeout(1200), route.continue_()))
         page.click("#to-history")
@@ -1590,6 +2088,7 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.wait_for_selector("#history .rows")
         page.click("#leave-history")
         page.wait_for_selector("#home:not([hidden])")
+        app.call("/api/schedule", {"track": "internet", "mac": LAPTOP[0], "changes": [], "follows": True})
         page.click(".device[data-mode=adguard-off] select")
         page.evaluate("document.querySelector('.device').dataset.old = 1; state.strangers = [{mac: '5c:00:00:00:00:09', name: 'New one', ip: ''}]; draw()")
         check("a list that is open is not drawn again", page.locator("[data-old]").count() == 1)
@@ -1662,6 +2161,7 @@ def main() -> int:
             status = updates(app)
             own_library(server, app)
             history(server, app)
+            online(server, app)
             if args.shots:
                 shots(app, args.shots, status)
             other_profiles(server, app)

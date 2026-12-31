@@ -44,8 +44,9 @@ that this repo sets up it is blocked, and the tests say "test AdGuard did not st
 | `./scan_programming.py --save out.json` | Lists what Khan Academy's programming lessons load from outside |
 | `./resolve.py --domains FILE NAME...` | Shows what a list does to specific names |
 | `./youtube_probe.py --page URL --allow DOMAINS` | Tests whether an embedded YouTube video plays |
-| `./app_test.py --shots DIR` | Runs the app against the test AdGuard: pairing, switching, timers, schedules, failures, profiles and services made in the app, its history, built-in ones it has never seen, and its pages in a browser. `HNW_AGH=VERSION:SHA256` with a fresh `HNW_STATE` tests another AdGuard |
-| `./fault_test.py [SEED]` | Breaks every action at each of its calls to AdGuard and each save, with and without a restart, and runs schedules through random days |
+| `./app_test.py --shots DIR` | Runs the app against the test AdGuard: pairing, switching, timers, schedules, the internet with a stand-in for nft (`fake_nft.py`), failures, profiles and services made in the app, its history, built-in ones it has never seen, and its pages in a browser. `HNW_AGH=VERSION:SHA256` with a fresh `HNW_STATE` tests another AdGuard |
+| `./fault_test.py [SEED]` | Breaks every action at each of its calls to AdGuard and the firewall and each save, with and without a restart, and runs schedules through random days |
+| `./walk_test.py [SEED] [STEPS]` | Taps through the pages in any order, with answers lost and changes from another phone, and compares what they show with what the app has |
 | `./update_test.py` | Runs the updater against a made-up router and GitHub: updates, going back, versions that do not start, and a power cut at every step |
 | `./recorder_test.py --shots DIR --adguard` | Runs the recorder's extension in Chromium on made-up sites, sorts its file and those of phones, and compares `sort.py`'s reading of the ad list with AdGuard's |
 
@@ -79,6 +80,10 @@ Then look at each of these, and take `previews` out again at the end:
 | `reboot` | the app, AdGuard and the names come back by themselves, and `date` is right within a minute |
 | AdGuard's query log | shows each device's own address |
 | A device on another profile | opens and blocks what the profile says, also with 8.8.8.8 as its DNS server |
+| `grep -E 'CapEff\|NoNew' /proc/$(pgrep -f app/server.py)/status`, of `python3` | `0000000000001000` and `1`: the firewall and nothing else |
+| A device's internet off, on it a running download and a page of the router | the download ends, the page opens; `nft list table inet adguard_profiles` has its MAC address |
+| `service adguard-profiles stop` | that table is gone, and the device has the internet |
+| A download on a device, its *Activity* | the same amount, within a few percent, and AdGuard's lookups |
 | `service adguard-profiles remove`, then the installation | AdGuard is as before the app; then the devices are back |
 
 ## Sites that need a login

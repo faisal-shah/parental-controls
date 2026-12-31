@@ -1,8 +1,8 @@
 # AdGuard Profiles
 
-A web page that puts each device on a profile. It tells AdGuard Home, which does
-the filtering. It runs on the router, on Python 3.13 and nothing
-else.
+A web page that puts each device on a profile, switches its internet off and on, and
+shows what it did. It tells AdGuard Home, which does the filtering, and the router's
+firewall. It runs on the router, on Python 3.13 and nothing else.
 
 What a profile is and how to write one: [docs/profiles.md](../docs/profiles.md).
 A device's *mode*, in the code and the state, is the id of its profile.
@@ -12,13 +12,16 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `server.py` | The server, and the logic for devices, timers, schedules and pairing |
 | `profiles.py` | Reads and checks `profiles.json` and `sites/`, and builds AdGuard's rules |
 | `library.py` | Profiles and services made in the app: checking, changing, saving to a file and restoring |
+| `internet.py` | The firewall: which devices may use the internet, and how much each uses |
+| `activity.py` | The numbers for the graphs, and AdGuard's log of lookups for each device |
 | `history.py` | What was changed, when and from where |
 | `static/index.html`, `app.js` | The parent's page: devices, timers, schedules, updates |
+| `static/device.js` | The page of one device, or of all: profile, internet, and the graph and log of what it did |
 | `static/library.js`, `history.js` | Its *Profiles* and *History* pages |
 | `static/setup.html`, `setup.js` | The page a child's device opens |
 | `static/profile.js`, `app.css`, `pictures/` | How a profile looks, for both |
 | `static/qr.js` | The QR code to add a device |
-| `install.sh`, `adguard-profiles.init` | Installing, and the service |
+| `install.sh`, `adguard-profiles.init`, `capabilities.json` | Installing, the service, and the one right it has |
 | `updater.py`, `adguard-profiles-update.init` | Updating and going back, from the page |
 
 ## Install
@@ -56,7 +59,7 @@ on the router, as the [main README](../README.md#2-the-app) says. Settings are i
 | A site or device does not work | Put the device on another profile. If that does not help, it is not this app |
 | The page shows a yellow message | It says what is wrong and what to do |
 | A new version misbehaves | *Version* at the foot of the page, *Go back* |
-| The page does not open | Devices keep their last profiles. On the router's page, System > Startup, restart `modes`; `logread -e python3` says why it stopped |
+| The page does not open | Devices keep their last profiles, and their internet off or on. On the router's page, System > Startup, restart `adguard-profiles`; stopping it gives every device the internet back; `logread -e python3` says why it stopped |
 
 ## Versions and updates
 
@@ -71,7 +74,7 @@ with a tag such as `app-35`. What is pushed without one is not offered.
 ```mermaid
 sequenceDiagram
     participant P as Page
-    participant A as App, no rights
+    participant A as App, no right to install
     participant U as updater.py, root
     participant G as GitHub
     P->>A: update to version 13
@@ -117,9 +120,56 @@ Every 30 seconds the app repairs its rules and clients if they were changed.
 that moment where the profile follows them, and makes and changes your own:
 [docs/profiles.md](../docs/profiles.md#your-own-in-the-app).
 
+## The internet
+
+Each device has a switch for the internet, apart from its profile: the profile decides
+what the device may open, and the switch whether anything at all. Each has timers
+and schedules of its own, which do not know of each other. *Everything else* has a switch
+too: off, only devices that are set up have the internet.
+
+On the main page a card is green while the device has the internet and red while it is cut off;
+the part with the profile has the profile's colour. Switching off all your devices asks first.
+It can be for a time, after which the internet comes back, but not for a device that was
+already off for longer.
+
+The app has a table of its own in the router's firewall, `inet adguard_profiles`, for
+IPv4 and IPv6. `nft list table inet adguard_profiles` shows it.
+
+- **The internet is every address that is not a private one.** A device that is off
+  still reaches the router, this app, AdGuard, printers and all else at home. If the router
+  stands behind another one, that includes the network of the other.
+- **It works at once**, also on what is running, such as a video or a call. Apps are told
+  that the connection is refused, so they do not hang.
+- **A device is its MAC address.** One that takes a new one counts as *Everything else*.
+- **It stays if the app crashes.** If the app is stopped or removed, or while the router
+  starts, every device has the internet; half a minute later each is as it was set.
+- **Devices on the VPN** come in another way, and are neither switched nor counted.
+- **Flow offloading** must be off, as it is in OpenWrt unless someone switched it on: it
+  passes traffic by all firewall rules. The page says so if it is on.
+
+For this the app has one right beside those of any user, `CAP_NET_ADMIN`, which is to
+change the network's settings. It has none to read or write other files.
+
+## What the devices did
+
+*Activity*, on the page of a device, of *Everything else* or of all your devices.
+
+- **The graph** has the average speed down and up, in bits per second as internet
+  connections are sold; amounts are in bytes. Drag it, pinch it or turn the wheel. It
+  has each minute of the last day, and each quarter of an hour of the last two weeks.
+  Only traffic with the internet counts.
+- **Lookups** is AdGuard's own log for that device: the names it asked for, and why one
+  was blocked. It goes back as far as AdGuard keeps it: Settings > General settings there.
+  A name shows that something on the device wanted that site, not that a person opened it.
+  What a device looks up at another DNS service is not in it.
+
+The numbers for the graph are in the router's memory only, about 60 kB for each device, because its
+storage wears out from writing. They survive a restart of the app, and start again
+after a restart of the router.
+
 ## History
 
-The clock icon at the top opens the last 500 changes: profiles switched, timers, schedules,
+The clock icon at the top opens the last 500 changes: profiles and internet switched, timers, schedules,
 devices, profiles and services, logins, the password and the version of the app.
 
 - **Where from**: the device's name if it is on the router's own network, else its address and
@@ -146,6 +196,8 @@ is away keeps its address, unless another device gets it.
 
 ## Timers and schedules
 
+This holds for profiles and for the internet alike; the two have separate schedules.
+
 - A **timer** is for once: this profile until then, and after it another.
 - The **house schedule** sets profiles for parts of the day, for all devices that
   are set up. A device can have **its own periods**. Where it has one, only that
@@ -169,7 +221,7 @@ change that came due while the app was stopped is made when it starts. A
 scheduled change ends a running timer. After a schedule is edited or switched
 on, it acts from its next change.
 
-The *Schedules* switch turns all of them off; each device has a switch too.
+The *Schedules* switch turns all of them off, of both kinds; each device has a switch too.
 
 *AdGuard protection* is the main switch of AdGuard's own page. Off, AdGuard blocks
 nothing on any device, whatever its profile. AdGuard switches it on again by itself

@@ -22,6 +22,9 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
   pictures.
 - Run `lab/fault_test.py` too after changing how the app talks to AdGuard, saves,
   or follows schedules. A new action of the parent or router goes in its list.
+- Run `lab/walk_test.py` with a few seeds after changing `app/static/`.
+- Never rewrite the address in the history (`replaceState` with another URL): "Desktop site" in
+  Android's Chrome goes back to the first one. What is not in the address goes in its state.
 - Whatever is done in several steps, here or on the router, must end well when it
   stops after any one of them and is then tried again, or the machine restarts.
   Note what is about to be made before making it. Test that by breaking each step,
@@ -65,6 +68,11 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
   each tap. A page that waits for its first data says so.
 - An error says what failed, whether anything was changed, and what to do. It stays
   until it is read, and offers to try again where that can help.
+- The internet switch must not wait for AdGuard, nor a profile for the firewall. A device's
+  profile and internet are two tracks (`TRACKS`) with the same timers and schedules.
+- Whatever ends the app must take its firewall table out: nobody may stay cut off without a
+  page to switch it on. The only right the app has is `CAP_NET_ADMIN`.
+- On a live network, try the internet switch on test devices only, never on *Everything else* or all.
 - AdGuard may take seconds to check a password. Use its session, never the password
   with each call; the lab's AdGuard is as slow on purpose.
 - A device's "mode" in the code is the id of its profile. On screen say profile.

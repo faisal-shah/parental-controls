@@ -24,7 +24,7 @@ command -v apk >/dev/null || fail "This needs OpenWrt 25.12 or later."
 source=https://raw.githubusercontent.com/$(uci -q get adguard-profiles.main.repository || echo faisal-shah/parental-controls)/${BRANCH:-main}
 
 echo "Installing Python."
-apk add --quiet python3-light python3-codecs python3-email python3-urllib
+apk add --quiet procd-ujail python3-light python3-codecs python3-email python3-urllib
 
 if ! uci -q get adguard-profiles.main.password >/dev/null; then
 	printf "AdGuard's user name: "
@@ -41,7 +41,8 @@ if ! uci -q get adguard-profiles.main.password >/dev/null; then
 fi
 chmod 600 /etc/config/adguard-profiles
 
-# The app has no rights of its own. It may only tell the updater that it left a request.
+# The app is a user without rights. It may tell the updater that it left a request, and
+# adguard-profiles.init gives it the one to change the firewall.
 . /lib/functions.sh
 group_exists adguard-profiles || group_add_next adguard-profiles >/dev/null
 user_exists adguard-profiles || user_add adguard-profiles "" "$(sed -n 's/^adguard-profiles:[^:]*:\([0-9]*\):.*/\1/p' /etc/group)"

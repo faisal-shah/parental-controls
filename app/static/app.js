@@ -14,6 +14,14 @@ const modes = () => state.profiles.map(p => p.id);
 const tintOf = id => tint(profileOf(id));
 const otherThan = id => [state.default, ...modes()].find(m => m !== id);
 
+// What is set for a device: its profile, and whether it may use the internet. Each has a
+// timer and schedules of its own. `plan` is where a device has them, `house` where all have.
+const TRACKS = {
+  profile: {ids: modes, name: nameOf, tint: tintOf, other: otherThan, plan: d => d, house: () => state.schedule},
+  internet: {ids: () => ["off", "on"], name: m => `Internet ${m}`, tint: m => `--c:var(--${m});--t:#fff;--s:color-mix(in srgb,var(--${m}) 80%,#000)`,
+    other: m => m === "on" ? "off" : "on", plan: d => d.internet, house: () => state.internet_schedule},
+};
+
 const send = window.modesApi || (async (path, body) => {
   let reply;
   try {
@@ -78,35 +86,36 @@ async function api(path, body) {
   }
 }
 
-// The other pages. Each has an address of its own, after #, so that the phone's Back leaves it.
+// The other pages. Each has an address of its own, after #, so that the phone's Back leaves
+// it. More can follow a slash: which device, and what of it. An address is never rewritten in
+// place: "Desktop site" in Android's Chrome would go back to what it was before.
 
 const PAGES = {};  // address -> {box, load}: the element, and what fills it
-let cameFromHome = false;
-const page = () => PAGES[location.hash.slice(1)];
+let shownAt = null;
+const page = () => PAGES[location.hash.slice(1).split("/")[0]];
 
 function route() {
   if (!state) return;
   const to = page(), boxes = [$("home"), ...Object.values(PAGES).map(p => p.box)], shown = to ? to.box : $("home");
-  if (!shown.hidden) return;
+  if (!shown.hidden && location.hash === shownAt) return;
   if (open?.dirty?.()) {  // the phone's Back, with something not saved
     history.forward();
     return leave();
   }
   if ($("sheet").open) closeSheet();
   boxes.forEach(box => { box.hidden = box !== shown; });
+  shownAt = location.hash;
   scrollTo(0, 0);
-  if (to) to.load();
-  else cameFromHome = false;
+  to?.load();
 }
 window.addEventListener("hashchange", route);
 function goTo(address) {
-  cameFromHome = true;
   location.hash = address;
+  history.replaceState({inside: true}, "");  // there is a page of this app to go back to
 }
-function goHome() {
-  if (cameFromHome) return history.back();
-  history.replaceState(null, "", location.pathname);  // opened here, or loaded again
-  route();
+function goBack() {
+  if (history.state?.inside) history.back();
+  else location.hash = "";
 }
 
 // Words
@@ -117,17 +126,25 @@ function clockTime(seconds) {
   return when.toDateString() === today.toDateString() ? time
     : `${when.toLocaleDateString([], {weekday: "short"})} ${time}`;
 }
-const whenText = d => d.next ? `Until ${clockTime(d.next.at)}, then ${nameOf(d.next.mode)}` : "Until you change it";
+const whenText = d => `Until ${clockTime(d.next.at)}, then ${nameOf(d.next.mode)}`;
+const onlineText = ({mode, next}) => `${mode === "on" ? "On" : "Off"}${next ? ` until ${clockTime(next.at)}` : ""}`;
+function amount(n, units) {
+  let i = 0;
+  while (n >= 999.5 && i < units.length - 1) { n /= 1000; i++; }
+  return `${n >= 99.5 || !i ? Math.round(n) : n.toPrecision(2)} ${units[i]}`;
+}
+const bytes = n => amount(n, ["bytes", "kB", "MB", "GB", "TB"]);
+const speed = n => amount(8 * n, ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]);
 const dayTime = minutes => new Date(2000, 0, 1, 0, minutes).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
 const nowMinutes = () => new Date().getHours() * 60 + new Date().getMinutes();
 // The main page
 
 // Choosing a profile, from the list that the phone or browser shows for it: there may be
 // many. `blank` stands for none of them, and can be chosen only if it is `free`.
-function chooser(id, label, current, {ids = modes(), blank = "", free = false, set = "", style = ""} = {}) {
+function chooser(id, label, current, {ids = modes(), name = nameOf, blank = "", free = false, set = "", style = ""} = {}) {
   const option = (value, text, more = "") => `<option value="${esc(value)}" ${value === (current || "") ? "selected" : ""} ${more}>${esc(text)}</option>`;
   return `<span class="choose ${style && "tint"}" style="${style}"><select id="${id}" aria-label="${esc(label)}" ${set && `data-set="${set}"`}>${blank && option("", blank, free ? "" : "disabled")}${
-    ids.map(m => option(m, nameOf(m))).join("")}</select></span>`;
+    ids.map(m => option(m, name(m))).join("")}</select></span>`;
 }
 // Drawing the page again would close such a list while someone reads it.
 let reading = false;
@@ -154,22 +171,37 @@ const span = z => z.whole ? 1440 : (z.to - z.from + 1440) % 1440;
 // A zone over midnight is two pieces of the bar.
 const pieces = z => z.whole ? [[0, 1440]] : z.to > z.from || z.to === 0 ? [[z.from, z.to || 1440]] : [[z.from, 1440], [0, z.to]];
 const share = minutes => `${(minutes / 14.4).toFixed(2)}%`;
-const strip = changes => `<span class="strip">${zones(changes).flatMap(z => pieces(z).map(([a, b]) =>
+const strip = (changes, tintOf = TRACKS.profile.tint) => `<span class="strip">${zones(changes).flatMap(z => pieces(z).map(([a, b]) =>
   `<i class="${z.mode ? "tint" : "blank"}" style="${z.mode ? tintOf(z.mode) : ""};left:${share(a)};width:${share(b - a)}"></i>`)).join("")}<u style="left:${share(nowMinutes())}"></u></span>`;
 
+// `at` tells apart the same switch on two pages.
+const onlineToggle = (d, at = "") => toggle(`${at}net-${d.mac}`, d.internet.mode === "on", "Internet", onlineText(d.internet), `data-net="${d.mac}" aria-label="Internet for ${esc(d.name)}"`);
+
+const NET = {on: '<svg class="art net on" viewBox="0 0 24 24"><path d="M2.5 9.5a14 14 0 0 1 19 0M5.8 13a9.3 9.3 0 0 1 12.4 0M9 16.4a4.6 4.6 0 0 1 6 0"/><circle cx="12" cy="19.6" r=".7"/></svg>',
+  off: '<svg class="art net off" viewBox="0 0 24 24"><path d="M2.5 9.5a14 14 0 0 1 5.6-3.3M12.6 5.6a14 14 0 0 1 8.9 3.9M5.8 13a9.3 9.3 0 0 1 4.6-2.3M15 11.4a9.3 9.3 0 0 1 3.2 1.6M9 16.4a4.6 4.6 0 0 1 6 0M4 3l16 18"/><circle cx="12" cy="19.6" r=".7"/></svg>'};
+
+// The colour of a card is that of the internet, and follows the switch: see app.css. The
+// profile has its own colour on a part of it.
 function card(d) {
-  const others = d.mac === "others";
-  return `<article class="device tint" data-mode="${d.mode}" style="${tintOf(d.mode)}">${art(profileOf(d.mode))}
-    ${others ? `<div class="name"><b>${esc(d.name)}</b><small>Devices you have not set up</small></div>`
-      : `<button class="name" id="name-${d.mac}" data-edit="${d.mac}" aria-label="Edit ${esc(d.name)}"><b>${esc(d.name)}</b></button>`}
-    <button class="when" id="when-${d.mac}" data-timer="${d.mac}">${CLOCK}<span>${esc(whenText(d))}</span></button>
-    ${chooser(`mode-${d.mac}`, `Profile of ${d.name}`, d.mode, {set: d.mac})}
-    <button class="day" id="plan-${d.mac}" data-plan="${d.mac}" aria-label="Schedule for ${esc(d.name)}">${d.day.length ? strip(d.day)
-      : `<span>${d.follows ? "Set a schedule" : "Schedule off"}</span>`}</button>
+  const small = d.mac === "others" ? "Devices you have not set up" : d.use.today ? `${bytes(d.use.today)} today` : "";
+  return `<article class="device" data-mode="${d.mode}">${NET.on}${NET.off}
+    <button class="name" id="name-${d.mac}" data-one="${d.mac}"><span><b>${esc(d.name)}</b>${small && `<small>${small}</small>`}</span></button>
+    ${onlineToggle(d)}
+    <div class="on-it tint" style="${tintOf(d.mode)}">${art(profileOf(d.mode))}${chooser(`mode-${d.mac}`, `Profile of ${d.name}`, d.mode, {set: d.mac})}
+    ${d.next ? `<button class="when" id="when-${d.mac}" data-timer="${d.mac}">${CLOCK}<span>${esc(whenText(d))}</span></button>` : ""}</div>
   </article>`;
 }
 
-const toggle = (id, on, text, more = "") => `<button class="toggle" id="${id}" role="switch" aria-checked="${on}"><span>${text}${more && `<small>${esc(more)}</small>`}</span><i></i></button>`;
+// All your devices together. "Everything else" is none of them. The switch is on while one is.
+const common = devices => new Set(devices.map(d => d.mode)).size === 1 ? devices[0].mode : "";
+const chooserAll = (at = "") => chooser(`${at}mode-all`, "Profile of all your devices", common(state.devices), {set: "all", blank: common(state.devices) ? "" : "Different profiles"});
+function onlineAll(at = "") {
+  const off = state.devices.filter(d => d.internet.mode === "off").length;
+  return toggle(`${at}net-all`, off < state.devices.length, "Internet", !off ? "On" : off === state.devices.length ? "Off" : `Off for ${off} of ${state.devices.length}`,
+    'data-net="all" aria-label="Internet for all your devices"');
+}
+
+const toggle = (id, on, text, more = "", extra = "") => `<button class="toggle" id="${id}" role="switch" aria-checked="${on}" ${extra}><span>${text}${more && `<small>${esc(more)}</small>`}</span><i></i></button>`;
 
 function protectionText({on, until}) {
   if (on) return "For every device";
@@ -181,16 +213,14 @@ function draw() {
   const apart = Math.abs(state.clock - nowMinutes());
   if (Math.min(apart, 1440 - apart) > 10)
     problems.push(`The app's clock says ${dayTime(state.clock)} and this device says ${dayTime(nowMinutes())}. Schedules follow the app's clock.`);
-  const key = JSON.stringify([state.installed, state.profiles, devices, others, strangers, problems, state.schedules_on, state.schedule, state.protection?.on, state.protection?.until && Math.floor(state.protection.until / 60), Math.floor(nowMinutes() / 10)]);
+  const key = JSON.stringify([state.installed, state.profiles, devices, others, strangers, problems, state.schedules_on, state.protection?.on, state.protection?.until && Math.floor(state.protection.until / 60), Math.floor(nowMinutes() / 10)]);
   if (key === drawn || choosing()) return;
   drawn = key;
   const focus = document.activeElement?.id;
   $("problems").innerHTML = problems.map(p => `<p>${esc(p)}</p>`).join("");
-  const used = new Set(devices.map(d => d.mode));
-  $("all").innerHTML = (devices.length < 2 ? "" :
-    `<h2>All your devices</h2>${chooser("mode-all", "Profile of all your devices", used.size === 1 ? [...used][0] : "", {set: "all", blank: used.size > 1 ? "Different profiles" : ""})}`)
-    + `<div class="house"><button id="plan-all" data-plan="all" class="plain">${state.schedule.length ? `<span>House schedule</span>${strip(state.schedule)}`
-      : "Set a house schedule"}</button>${toggle("schedules", state.schedules_on, "Schedules")}
+  $("all").innerHTML = `<button class="name" id="name-all" data-one="all"><span><b>All your devices</b></span></button>
+    ${devices.length < 2 ? "" : chooserAll() + onlineAll()}
+    <div class="house">${toggle("schedules", state.schedules_on, "Schedules")}
       ${state.protection ? toggle("protection", state.protection.on, "AdGuard protection", protectionText(state.protection)) : ""}</div>`;
   $("devices").innerHTML = (devices.length ? devices.map(card).join("") : `<div class="empty"><h2>No devices yet</h2>
       <p>Give each device a name, and switch it on its own.</p>
@@ -200,6 +230,8 @@ function draw() {
     <ul class="rows">${strangers.map(d => `<li><div><b>${esc(d.name || "Unnamed device")}</b><small>${esc(d.ip)}</small></div>
       <button class="plain" data-stranger="${esc(d.mac)}">Set up</button></li>`).join("")}</ul>` : "";
   const {installed} = state;
+  $("to-adguard").href = state.adguard.startsWith(":") ? `http://${location.hostname}${state.adguard}/` : state.adguard;
+  $("to-router").href = `http://${location.hostname}/`;
   $("about").hidden = !installed;
   if (installed) $("about").innerHTML = `Version ${installed.number}${installed.newer ? ". <b>Update available</b>" : ""}`;
   if (focus && document.activeElement === document.body) $(focus)?.focus({preventScroll: true});
@@ -213,6 +245,7 @@ function show(next) {
   $("loading").hidden = true;
   $("login").hidden = true;
   $("app").hidden = false;
+  if (working) return;  // drawing would undo what another button shows until it has its answer. The last one draws
   draw();
   if (first) route();
   open?.update?.();
@@ -236,6 +269,7 @@ function failed(error, again) {
   const retry = again && (!error.status || error.status >= 500);
   toast(error.message, retry ? "Try again" : "OK", retry ? again : () => {});
   clearTimeout(toastTimer);
+  toastTimer = 0;
 }
 
 let acts = 0;  // a refresh that was asked for before an action is out of date after it
@@ -249,20 +283,51 @@ async function act(path, body, done) {
     done?.();
     return true;
   } catch (error) {
+    if (state) show(state);  // with what others brought in the meantime
     failed(error, () => act(path, body, done));
     return false;
   }
 }
 
 const find = mac => mac === "others" ? state.others : state.devices.find(d => d.mac === mac);
+const those = mac => mac === "all" ? state.devices : [find(mac)];
+const whose = mac => mac === "all" ? "All your devices" : find(mac).name;
 
-function setMode(mac, mode) {
-  const before = mac === "all" ? state.devices : [find(mac)];
-  const undo = before.map(({mac, mode, until, then}) => ({mac, mode, until, then}));
-  if (before.every(d => d.mode === mode && !d.until)) return;
-  const who = mac === "all" ? "All your devices" : before[0].name;
-  act("modes", {changes: before.map(d => ({mac: d.mac, mode}))}, () =>
-    toast(`${who}: ${nameOf(mode)}`, "Undo", () => act("modes", {changes: undo})));
+function setMode(mac, mode, track = "profile", more = {}, done = () => {}, before = those(mac)) {
+  const {plan, name} = TRACKS[track];
+  const undo = before.map(d => ({mac: d.mac, mode: plan(d).mode, until: plan(d).until, then: plan(d).then}));
+  if (!more.minutes && before.every(d => plan(d).mode === mode && !plan(d).until)) return done();
+  act("modes", {track, changes: before.map(d => ({mac: d.mac, mode, ...more}))}, () => {
+    done();
+    toast(`${whose(mac)}: ${name(mode)}${more.minutes ? ` until ${clockTime(Date.now() / 1000 + 60 * more.minutes)}` : ""}`, "Undo", () => act("modes", {track, changes: undo}));
+  });
+}
+
+// All at once cuts off this phone too, so it takes a second tap. If some are off already,
+// the others can be switched either way.
+function offlineSheet() {
+  const {devices} = state, off = devices.filter(d => d.internet.mode === "off"), on = devices.filter(d => !off.includes(d));
+  const picks = [[30, "30 min"], [60, "1 hour"], [120, "2 hours"], [180, "3 hours"]], names = them => esc(them.map(d => d.name).join(", "));
+  sheet("Internet off for all your devices?", `<p class="warn">This cuts off <b>${names(on)}</b>. If you are using one of them now, that is cut off too, but it still reaches this app at home.</p>
+    ${off.length ? `<p>Off already: ${names(off)}.</p>` : ""}
+    <div class="actions"><button class="main" data-off="">Turn off</button>
+      <button class="plain" data-close>Cancel</button>
+      ${off.length ? '<button class="plain" data-all-on>Turn on for all instead</button>' : ""}</div>
+    <div class="field"><b>Or turn it off only for a time</b><div class="chips">${picks.map(([m, text]) => `<button data-off="${m}">${text}</button>`).join("")}</div>
+      <p class="soft">Then it comes back by itself${off.length ? ", but what is off for longer stays off" : ""}.</p></div>`);
+  $("sheet-body").querySelectorAll("[data-off]").forEach(b => { b.onclick = () => {
+    const minutes = +b.dataset.off, end = seconds() + 60 * minutes;
+    if (!minutes) return setMode("all", "off", "internet", {}, closeSheet);
+    const longer = d => d.internet.mode === "off" && !(d.internet.next?.at < end);
+    setMode("all", "off", "internet", {minutes, then: "on"}, closeSheet, those("all").filter(d => !longer(d)));
+  }; });
+  const all = $("sheet-body").querySelector("[data-all-on]");
+  if (all) all.onclick = () => setMode("all", "on", "internet", {}, closeSheet);
+}
+
+function setOnline(mac) {
+  if (mac === "all" && state.devices.some(d => d.internet.mode === "on")) return offlineSheet();
+  setMode(mac, those(mac)[0].internet.mode === "on" ? "off" : "on", "internet");
 }
 
 // Sheets. `dirty` says whether something in it would be lost, and `back` makes it one
@@ -273,7 +338,12 @@ function sheet(title, html, extra = {}) {
   $("sheet-body").innerHTML = `<div class="top">${extra.back ? `<button class="round" data-back-to aria-label="Back">${BACK}</button>` : ""}<h2 id="sheet-title">${esc(title)}</h2>
     ${extra.back ? "" : `<button class="round" data-close aria-label="Close">${X}</button>`}</div>${html}`;
   if (extra.back) $("sheet-body").querySelector("[data-back-to]").onclick = extra.back;
-  if (!$("sheet").open) $("sheet").showModal();
+  if (!$("sheet").open) {
+    // A message from before cannot be tapped under the sheet. An error stays until it is read.
+    if (toastTimer) $("toast").innerHTML = "";
+    else $("sheet").append($("toast"));
+    $("sheet").showModal();
+  }
   $("sheet").scrollTop = 0;
 }
 const closeSheet = () => $("sheet").close();
@@ -310,20 +380,25 @@ function padTime(target, at) {
 const timeButton = (id, label, at, open) => `<div class="field"><span>${label}</span><button type="button" class="time ${open ? "on" : ""}" id="${id}"
   aria-label="${label}" aria-expanded="${Boolean(open)}">${at === null ? "Pick a time" : dayTime(at)}</button></div>`;
 
-function timerSheet(device) {
-  let mode = device.mode, minutes = null, at = null, open = false, then = device.then || otherThan(mode);
+function timerSheet(device, track = "profile") {
+  const {ids, name, other, plan} = TRACKS[track], now = plan(device), online = track === "internet";
+  // The internet is mostly wanted off for a while, or on for a while when it is off.
+  let mode = online && !now.until ? other(now.mode) : now.mode, minutes = null, at = null, open = false, then = now.then || other(mode);
   const picks = [[30, "30 min"], [60, "1 hour"], [120, "2 hours"], [180, "3 hours"]];
   const render = () => {
-    sheet(`${nameOf(mode)} for a while`, `<p>A timer for ${esc(device.name)}, just this once. It does not change the schedule.</p>
+    sheet(`${name(mode)} for a while`, `<p>A timer for ${esc(device.name)}, just this once. It does not change the schedule.</p>
+      ${online ? `<div class="pick" style="--n:2" role="group" aria-label="What for a while">${ids().map(m =>
+        `<button data-way="${m}" class="${m === mode ? "on" : ""}" aria-pressed="${m === mode}">${m === "off" ? "Off, then on" : "On, then off"}</button>`).join("")}</div>` : ""}
       <div class="field"><b>For how long?</b><div class="chips">
         ${picks.map(([m, text]) => `<button data-m="${m}" class="${minutes === m ? "on" : ""}">${text}</button>`).join("")}</div></div>
       ${timeButton("at", "Or until", at, open)}${open ? timePad(at) : ""}
-      <div class="field"><b>Then switch to</b>${chooser("then", "Then switch to", then, {ids: modes().filter(m => m !== mode)})}</div>
-      ${device.day.length ? '<p class="soft">If a scheduled change comes first, it ends the timer.</p>' : ""}
+      ${online ? "" : `<div class="field"><b>Then switch to</b>${chooser("then", "Then switch to", then, {ids: ids().filter(m => m !== mode)})}</div>`}
+      ${now.day.length ? '<p class="soft">If a scheduled change comes first, it ends the timer.</p>' : ""}
       <div class="actions"><button class="main" id="start">Start the timer</button>
-        ${device.until ? '<button class="plain" id="forever">Remove the timer</button>' : ""}</div>`);
+        ${now.until ? '<button class="plain" id="forever">Remove the timer</button>' : ""}</div>`);
     $("sheet-body").querySelectorAll("[data-m]").forEach(b => { b.onclick = () => { minutes = +b.dataset.m; at = null; open = false; render(); }; });
-    $("then").onchange = e => { then = e.target.value; };
+    $("sheet-body").querySelectorAll("[data-way]").forEach(b => { b.onclick = () => { mode = b.dataset.way; then = other(mode); render(); }; });
+    if ($("then")) $("then").onchange = e => { then = e.target.value; };
     $("at").onclick = () => {
       open = !open;
       minutes = null;
@@ -343,9 +418,9 @@ function timerSheet(device) {
         if (end <= new Date()) end.setDate(end.getDate() + 1);
         change.until = Math.floor(end / 1000);
       } else return toast("Pick how long, or an end time");
-      act("modes", {changes: [change]}, closeSheet);
+      act("modes", {track, changes: [change]}, closeSheet);
     };
-    if ($("forever")) $("forever").onclick = () => act("modes", {changes: [{mac: device.mac, mode}]}, closeSheet);
+    if ($("forever")) $("forever").onclick = () => act("modes", {track, changes: [{mac: device.mac, mode: now.mode}]}, closeSheet);
   };
   render();
 }
@@ -388,7 +463,7 @@ function deviceSheet(device) {
       () => { closeSheet(); toast(known ? "Saved" : `${name} is set up`); });
   };
   if ($("drop")) $("drop").onclick = e => sure(e.target, "It then follows Everything else. Tap again to remove",
-    () => act("devices/remove", {mac: device.mac}, closeSheet));
+    () => act("devices/remove", {mac: device.mac}, () => { closeSheet(); if (page()) goBack(); }));
 }
 
 function passwordSheet() {
@@ -451,9 +526,11 @@ async function pairSheet() {
 document.addEventListener("click", e => {
   const b = e.target.closest("button");
   if (!b || b.closest("dialog")) return;
-  const {edit, timer, plan, stranger} = b.dataset;
-  if (timer) timerSheet(find(timer));
-  else if (plan) planSheet(plan);
+  const {edit, timer, plan, stranger, one, net, track} = b.dataset;
+  if (timer) timerSheet(find(timer), track);
+  else if (plan) planSheet(plan, track);
+  else if (net) setOnline(net);
+  else if (one) goTo(`device/${one}${track ? `/${track}` : ""}`);
   else if (b.id === "protection") {
     if (state.protection.on) protectionSheet();
     else act("protection", {on: true}, () => toast("AdGuard protection is on"));
@@ -471,13 +548,14 @@ document.addEventListener("click", e => {
 
 // The schedule of one device, of Everything else, or of all your devices
 
-function planSheet(mac) {
+function planSheet(mac, track = "profile") {
+  const {ids, name, tint, other, plan, house} = TRACKS[track], online = track === "internet", what = online ? "internet schedule" : "schedule";
   const shared = mac === "all", device = shared ? null : find(mac), body = $("sheet-body");
-  const underneath = shared || mac === "others" ? [] : state.schedule;
-  const blankName = underneath.length ? "House schedule" : "Not set";
-  const houseSays = zones(underneath).filter(z => z.mode).map(z => `${esc(nameOf(z.mode))} ${z.whole ? "all day" : `from ${dayTime(z.from)} to ${dayTime(z.to)}`}`).join(", ");
-  let follows = shared || device.follows;
-  let changes = (shared ? state.schedule : device.schedule).map(c => ({...c}));
+  const underneath = shared || mac === "others" ? [] : house();
+  const blankName = underneath.length ? `House ${what}` : "Not set";
+  const houseSays = zones(underneath).filter(z => z.mode).map(z => `${esc(name(z.mode))} ${z.whole ? "all day" : `from ${dayTime(z.from)} to ${dayTime(z.to)}`}`).join(", ");
+  let follows = shared || plan(device).follows;
+  let changes = (shared ? house() : plan(device).schedule).map(c => ({...c}));
   let picked = changes.length ? zones(changes).find(z => inZone(z, nowMinutes())).from : 0;
   const chosen = () => zones(changes).find(z => z.from === picked) || zones(changes)[0];
 
@@ -513,33 +591,33 @@ function planSheet(mac) {
     const z = chosen(), all = zones(changes), slim = span(z) < 150 ? "slim" : "";
     const under = zones(underneath).filter(u => u.mode);
     body.querySelector(".bar24").innerHTML = `<div class="track">
-      ${under.flatMap(u => pieces(u).map(([a, b]) => `<i class="under tint" style="${tintOf(u.mode)};left:${share(a)};width:${share(b - a)}"><span>${b - a > 200 ? esc(nameOf(u.mode)) : ""}</span></i>`)).join("")}
+      ${under.flatMap(u => pieces(u).map(([a, b]) => `<i class="under tint" style="${tint(u.mode)};left:${share(a)};width:${share(b - a)}"><span>${b - a > 200 ? esc(name(u.mode)) : ""}</span></i>`)).join("")}
       ${all.flatMap(o => pieces(o).map(([a, b]) => `<button data-zone="${o.from}" class="zone ${o.mode ? "tint" : "blank"} ${o.from === z.from ? `on ${slim}` : ""}"
-        data-mode="${o.mode || ""}" style="${o.mode ? tintOf(o.mode) : ""};left:${share(a)};width:${share(b - a)}" aria-label="${o.mode ? esc(nameOf(o.mode)) : blankName}, ${dayTime(o.from)} to ${dayTime(o.to)}"><span>${o.mode && b - a > 200 ? esc(nameOf(o.mode)) : ""}</span></button>`)).join("")}
+        data-mode="${o.mode || ""}" style="${o.mode ? tint(o.mode) : ""};left:${share(a)};width:${share(b - a)}" aria-label="${o.mode ? esc(name(o.mode)) : blankName}, ${dayTime(o.from)} to ${dayTime(o.to)}"><span>${o.mode && b - a > 200 ? esc(name(o.mode)) : ""}</span></button>`)).join("")}
       <u style="left:${share(nowMinutes())}"></u></div>
       ${z.whole ? "" : [["from", z.from, "Start"], ["to", z.to, "End"]].map(([end, at, says]) => `<b class="grip ${slim}" data-end="${end}" tabindex="0" role="slider"
         aria-label="${says}" aria-valuemin="0" aria-valuemax="1439" aria-valuenow="${at}" aria-valuetext="${dayTime(at)}" style="left:${share(end === "to" && !at ? 1440 : at)}"></b>`).join("")}
       <div class="hours"><span>12 AM</span><span>6 AM</span><span>Noon</span><span>6 PM</span><span>12 AM</span></div>`;
     body.querySelector(".zone-edit").innerHTML = `
       <h3>${z.whole ? "All day" : `${dayTime(z.from)} to ${dayTime(z.to)}${z.mode && z.to < z.from && z.to ? ", overnight" : ""}`}</h3>
-      ${chooser("paint", "Profile for this time", z.mode, {blank: blankName, free: true, style: z.mode ? tintOf(z.mode) : ""})}
+      ${chooser("paint", online ? "Internet for this time" : "Profile for this time", z.mode, {ids: ids(), name, blank: blankName, free: true, style: z.mode ? tint(z.mode) : ""})}
       ${z.whole ? "" : `<div class="ends">${timeButton("from", "Starts", pad?.end === "from" ? pad.at : z.from, pad?.end === "from")}
         ${timeButton("to", "Ends", pad?.end === "to" ? pad.at : z.to, pad?.end === "to")}</div>${pad ? timePad(pad.at) : ""}`}
-      ${z.mode ? "" : `<p class="soft">${underneath.length ? `At this time ${esc(device.name)} does what the house schedule says. That is: ${houseSays}. It is the paler colour in the bar.` : "Nothing is scheduled at this time. The device goes back to the profile it had before."}</p>`}`;
+      ${z.mode ? "" : `<p class="soft">${underneath.length ? `At this time ${esc(device.name)} does what the house ${what} says. That is: ${houseSays}. It is the paler colour in the bar.` : `Nothing is scheduled at this time. ${online ? "The internet goes back to how it was before." : "The device goes back to the profile it had before."}`}</p>`}`;
   }
 
-  sheet(shared ? "House schedule" : `Schedule for ${device.name}`, `${shared ? "" : toggle("follow", follows, mac === "others" ? "Use this schedule" : "Use schedules")}
+  sheet(shared ? `House ${what}` : `${online ? "Internet schedule" : "Schedule"} for ${device.name}`, `${shared ? "" : toggle("follow", follows, mac === "others" ? "Use this schedule" : "Use schedules")}
     <div class="bar24"></div><div class="zone-edit"></div>
     <button class="plain" id="more">Add a period</button>
-    <p class="soft">The profile switches once, when a period starts or ends. If you switch by hand, that stays until the next one.
+    <p class="soft">${online ? "The internet" : "The profile"} switches once, when a period starts or ends. If you switch by hand, that stays until the next one.
       ${shared ? "This is for all the devices you have set up. A period set on one device comes first. Everything else has its own schedule." : ""}</p>
     <div class="keep"><button class="main" id="save-plan">Save</button></div>`);
   render();
 
-  const bar = body.querySelector(".bar24"), track = () => bar.querySelector(".track").getBoundingClientRect();
+  const bar = body.querySelector(".bar24"), ends = () => bar.querySelector(".track").getBoundingClientRect();
   bar.onclick = e => {
     if (e.target.closest(".grip") || !e.target.closest(".track")) return;
-    const key = e.target.closest("[data-zone]"), box = track(), x = e.clientX - box.x;
+    const key = e.target.closest("[data-zone]"), box = ends(), x = e.clientX - box.x;
     // A short zone is hard to hit, so a tap close to one picks it.
     const near = e.detail === 0 ? null : zones(changes).flatMap(z => pieces(z).map(([a, b]) => ({z, wide: (b - a) / 1440 * box.width,
       off: Math.abs((a + b) / 2880 * box.width - x)}))).filter(p => p.wide < 40 && p.off < 22).sort((a, b) => a.off - b.off)[0];
@@ -566,7 +644,7 @@ function planSheet(mac) {
   };
   bar.onpointermove = e => {
     if (!held) return;
-    const box = track(), at = Math.min(1, Math.max(0, (e.clientX - box.x) / box.width)) * 1440;
+    const box = ends(), at = Math.min(1, Math.max(0, (e.clientX - box.x) / box.width)) * 1440;
     drag(held, Math.round(at / 15) * 15 % 1440);
   };
   bar.onpointerup = bar.onpointercancel = () => { held = null; };
@@ -603,23 +681,23 @@ function planSheet(mac) {
     const day = minutes();
     pad = null;
     if (!changes.length) {
-      paint(day, 1320, 420, modes()[0]);  // most often a night
+      paint(day, 1320, 420, ids()[0]);  // most often a night
       keep(day, 1320);
     } else {
       const longest = zones(changes).reduce((a, b) => span(b) > span(a) ? b : a), long = Math.min(120, Math.floor(span(longest) / 45) * 15);
       if (!long) return toast("There is no room for another period");
       const from = Math.round((longest.from + (span(longest) - long) / 2) / 15) * 15 % 1440;
-      paint(day, from, (from + long) % 1440, longest.mode === modes()[0] ? otherThan(modes()[0]) : modes()[0]);
+      paint(day, from, (from + long) % 1440, longest.mode === ids()[0] ? other(ids()[0]) : ids()[0]);
       keep(day, from);
     }
     render();
   };
   if ($("follow")) $("follow").onclick = () => { follows = !follows; $("follow").setAttribute("aria-checked", follows); };
-  $("save-plan").onclick = () => act("schedule", {mac, follows, changes}, () => {
+  $("save-plan").onclick = () => act("schedule", {track, mac, follows, changes}, () => {
     closeSheet();
-    const next = !shared && find(mac).next;
+    const now = shared ? null : plan(find(mac)), next = now?.next;
     toast(!state.schedules_on ? "Saved. Schedules are switched off for all devices"
-      : next && find(mac).day.length ? `Next change: ${nameOf(next.mode)} at ${clockTime(next.at)}` : "Saved");
+      : next && now.day.length ? `Next change: ${name(next.mode)} at ${clockTime(next.at)}` : "Saved");
   });
 }
 

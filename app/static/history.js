@@ -39,4 +39,4 @@ function drawHistory() {
     ${entries?.length ? '<p class="soft">The last 500 changes. For those made in AdGuard itself, the time is when the app saw them, within about half a minute.</p>' : ""}`;
 }
 
-$("history").addEventListener("click", e => { if (e.target.closest("#leave-history")) goHome(); });
+$("history").addEventListener("click", e => { if (e.target.closest("#leave-history")) goBack(); });

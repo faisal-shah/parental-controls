@@ -79,6 +79,21 @@ within a second. The house schedule and a device's own periods are merged into
 one day per device before anything acts on it, so a house change that falls
 inside a device's own period does not exist for that device.
 
+## The internet switch is in the firewall
+
+A profile that opens nothing is not the same as no internet: names a device already knows,
+and apps that connect to a fixed address, still work. So the switch is a rule in the
+kernel, by MAC address, before OpenWrt's own rules. It is a table of its own because
+those of OpenWrt are written anew whenever its firewall restarts, and because one table can be
+replaced in one step, so there is no moment with half of the rules.
+
+The app takes the table out when it ends. Otherwise a version from before this, or
+no app at all, would leave a device without internet and nothing to switch it on with.
+
+The same table counts the bytes of each device. Sets with counters do that without a
+rule for each device, and the app reads them every 10 seconds. AdGuard's log is not
+copied: its interface finds a device's lookups in a tenth of a second.
+
 ## Blocking DNS over HTTPS
 
 When only listed sites open, a DoH server's name does not resolve, so only apps that connect to

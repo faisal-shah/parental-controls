@@ -1,7 +1,7 @@
 #!/bin/sh /etc/rc.common
 # shellcheck shell=dash disable=SC2034,SC1091,SC2154,SC3043
-# AdGuard Profiles: puts each device on a profile in AdGuard Home. Its settings are in
-# /etc/config/adguard-profiles. updater.py puts this file in /etc/init.d.
+# AdGuard Profiles: puts each device on a profile in AdGuard Home, and lets it use the
+# internet or not. Its settings are in /etc/config/adguard-profiles. updater.py puts this file in /etc/init.d.
 
 START=95
 USE_PROCD=1
@@ -13,7 +13,7 @@ EXTRA_HELP="	check	Look at the settings and the profiles
 version=$(readlink -f "${APP_VERSION:-/opt/adguard-profiles/current}")
 
 with_settings() { # with_settings COMMAND...: run it with NAME=value for each setting
-	local adguard_url adguard_user adguard_password password port profiles network lan
+	local adguard_url adguard_user adguard_password password port profiles network lan device offloading
 	. /lib/functions/network.sh
 	config_load adguard-profiles
 	config_get adguard_url main adguard_url http://127.0.0.1:3000
@@ -23,9 +23,10 @@ with_settings() { # with_settings COMMAND...: run it with NAME=value for each se
 	config_get port main port 8080
 	config_get profiles main profiles
 	config_get network main network lan
-	network_get_subnet lan "$network" || return 1
+	network_get_subnet lan "$network" && network_get_device device "$network" || return 1
+	offloading=$(uci -q get 'firewall.@defaults[0].flow_offloading')
 	"$@" ADGUARD_URL="$adguard_url" ADGUARD_USER="$adguard_user" ADGUARD_PASSWORD="$adguard_password" \
-		APP_PASSWORD="$password" APP_PORT="$port" PROFILES="$profiles" LAN="$lan"
+		APP_PASSWORD="$password" APP_PORT="$port" PROFILES="$profiles" LAN="$lan" LAN_DEVICE="$device" OFFLOADING="$offloading"
 }
 
 server() { # server ACTION NAME=value...
@@ -40,7 +41,10 @@ launch() { # launch NAME=value...
 	procd_set_param env "$@"
 	procd_set_param user adguard-profiles
 	procd_set_param group adguard-profiles
+	# The one right that it has: to change the firewall. See internet.py.
+	procd_set_param capabilities "$version/app/capabilities.json"
 	procd_set_param no_new_privs 1
+	procd_add_jail adguard-profiles # it hides nothing, but procd leaves out the two above without one
 	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1
@@ -54,8 +58,13 @@ start_service() {
 	with_settings launch || return 0 # the network is not up yet; the trigger below starts it
 }
 
+service_stopped() { # the app does this itself, unless it had crashed
+	nft delete table inet adguard_profiles 2>/dev/null
+	return 0
+}
+
 service_triggers() {
-	procd_add_reload_trigger adguard-profiles
+	procd_add_reload_trigger adguard-profiles firewall # for OFFLOADING
 	procd_add_raw_trigger "interface.*.up" 2000 /etc/init.d/adguard-profiles reload
 }
 
