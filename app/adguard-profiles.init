@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
 # shellcheck shell=dash disable=SC2034,SC1091,SC2154,SC3043
-# AdGuard Profiles: puts each device on a profile in AdGuard Home, and lets it use the
+# Parental Controls: puts each device on a profile in AdGuard Home, and lets it use the
 # internet or not. Its settings are in /etc/config/adguard-profiles. updater.py puts this file in /etc/init.d.
 
 START=95

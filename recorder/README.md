@@ -7,7 +7,7 @@ flowchart LR
     E["Chrome extension<br/>records the tabs you choose"] -->|khan-academy.json| S["sort.py<br/>on a computer"]
     A["Android: PCAPdroid"] -->|CSV| S
     I["iPhone, iPad:<br/>App Privacy Report"] -->|NDJSON| S
-    S -->|list to edit| L["one domain per line"] -->|"loaded under Allowed"| P["AdGuard Profiles"]
+    S -->|list to edit| L["one domain per line"] -->|"loaded under Allowed"| P["Parental Controls"]
 ```
 
 None of the parts talks to another. Each writes a file that the next one reads.

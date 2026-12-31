@@ -1,6 +1,6 @@
 {
-  "name": "AdGuard Profiles",
-  "short_name": "Profiles",
+  "name": "Parental Controls",
+  "short_name": "Parental",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#17594a",

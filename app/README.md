@@ -1,4 +1,4 @@
-# AdGuard Profiles
+# Parental Controls
 
 A web page that puts each device on a profile, switches its internet off and on, and
 shows what it did. It tells AdGuard Home, which does the filtering, and the router's
@@ -30,8 +30,8 @@ A device's *mode*, in the code and the state, is the id of its profile.
 sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/main/app/install.sh)"
 ```
 
-on the router, as the [main README](../README.md#2-the-app) says. Settings are in
-`/etc/config/adguard-profiles`:
+on the router, as the [main README](../README.md#2-the-app) says. There its service, folders
+and settings are called `adguard-profiles`. Settings are in `/etc/config/adguard-profiles`:
 
 | Option | |
 |---|---|

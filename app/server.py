@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AdGuard Profiles: put each device on a profile in AdGuard Home.
+"""Parental Controls: put each device on a profile in AdGuard Home.
 
 Runs on the OpenWrt router, next to AdGuard Home. AdGuard does the filtering;
 this program gives it the rules of each profile, and one client per device with
@@ -65,6 +65,7 @@ OTHERS_NAME = "Everything else"
 # AdGuard has a fixed set of client tags. The app gives one to each profile that
 # has rules of its own, these first.
 FIRST_TAGS = ("user_child", "user_regular", "user_admin")
+# In the AdGuard of every router that has the app: with other lines it would not find its rules again.
 RULES_START = "! AdGuard Profiles: start. It rewrites these lines."
 RULES_END = "! AdGuard Profiles: end."
 UPSTREAMS = {  # DNS services that block things themselves, in every mode

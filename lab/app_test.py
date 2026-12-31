@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["bcrypt", "dnspython", "opencv-python-headless", "playwright"]
 # ///
-"""Test AdGuard Profiles against a private AdGuard Home, on loopback only.
+"""Test Parental Controls against a private AdGuard Home, on loopback only.
 
 Addresses in 127.0.1.0/24 stand for the router's own network and 127.0.0.5 for
 the router's own lookups. Files stand for its lists of devices, scripts for ubus and nft. Every profile is checked by asking AdGuard for names as the device.
@@ -1896,6 +1896,9 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.goto(f"http://127.0.0.1:{app.port}/")
         page.wait_for_selector("#login:not([hidden])")
         shot("phone-login")
+        names = page.evaluate("""async () => [document.title, ...[...document.querySelectorAll("#login h1, #home h1")].map(h => h.textContent.trim()),
+            (await (await fetch(document.querySelector("link[rel=manifest]").href)).json()).name]""")
+        check("the app has one name: tab, login, page and home screen", names == ["Parental Controls"] * 4, names)
         page.fill("#password", PASSWORD)
         page.click("#login button")
         page.wait_for_selector(".empty")

@@ -76,6 +76,8 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - AdGuard may take seconds to check a password. Use its session, never the password
   with each call; the lab's AdGuard is as slow on purpose.
 - A device's "mode" in the code is the id of its profile. On screen say profile.
+- The app is called Parental Controls on screen, and `adguard-profiles` on the router and in AdGuard's
+  rules. Do not rename those: installed routers have them.
 - A schedule acts once per change. Never make it enforce one.
 - Site logins come from the environment (`IEW_USER`, `IEW_PASS`).
 - The recorder keeps names of domains and no other part of an address, and sends nothing.

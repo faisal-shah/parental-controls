@@ -10,7 +10,7 @@ It is built from parts that each do one job:
 | [AdGuard Home](https://github.com/AdguardTeam/AdGuardHome) | Answers every name lookup, or blocks it. All filtering happens here | Settings below |
 | Cloudflare for Families | The DNS service AdGuard asks. Blocks malware and adult sites again | Settings below |
 | Profiles | Say what a device may open: Study, AdGuard and AdGuard off here, and those you make in the app | `profiles.json`, `sites/` |
-| AdGuard Profiles, a small web app | Puts each device on a profile and switches its internet off and on, by hand, by timer or by schedule. Shows how much each device uses and what it looks up | `app/` |
+| Parental Controls, a small web app | Puts each device on a profile and switches its internet off and on, by hand, by timer or by schedule. Shows how much each device uses and what it looks up | `app/` |
 | OpenWrt router | Runs both, and sends every DNS lookup to AdGuard | Settings below |
 | Browser policies | Close the ways around it inside Chrome and Firefox | `browsers/` |
 | Site Recorder | A Chrome extension and a script that find out which domains a site needs | `recorder/` |
@@ -23,7 +23,7 @@ flowchart LR
     D[Devices] -->|every DNS lookup| A
     P[Parent's phone] -->|web page| M
     subgraph router["OpenWrt router"]
-        M["AdGuard Profiles<br/>app/"] -->|"API: the profiles' rules, and which device is on which"| A["AdGuard Home"]
+        M["Parental Controls<br/>app/"] -->|"API: the profiles' rules, and which device is on which"| A["AdGuard Home"]
         L["DHCP leases and<br/>neighbour table"] -->|which device has which address| M
         M -->|which devices may use the internet| F["Firewall"]
         F -->|how much each used| M
