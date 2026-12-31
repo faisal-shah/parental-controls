@@ -305,6 +305,7 @@ class Modes:
         self.strays: dict[str, str] = {}  # other clients in AdGuard that decide for a device behind the router
         self.hosts: dict[str, dict] = {}  # what is on the network now: MAC -> its addresses and name
         self.links: dict[str, str] = {}  # MAC -> the port that it was last heard on, or Wi-Fi
+        self.plugged: list[dict] = []  # the devices for which that has just changed
         self.failed_logins: dict[str, list[float]] = {}
         self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
                       "schedule": [], "internet_schedule": [], "managed": [], "tags": {}, "rules": [], "sessions": {},
@@ -320,6 +321,7 @@ class Modes:
             self.state.update(json.loads(config.state_file.read_text()))
             for entry in self.entries():
                 entry.setdefault("internet", new_plan("on"))
+            self.links = {d["mac"]: d["link"] for d in self.state["devices"] if d.get("link")}  # one that is asleep says nothing for hours
             self.stored = copy.deepcopy(self.state)
             notes = self.adopt_services()
             self.build()
@@ -941,7 +943,7 @@ class Modes:
             causes = dict.fromkeys(("filtering", "adult", "malware", "services", "safe_search", "lists", "rules"), "In AdGuard") | due | online
             causes |= {"version": "Update", "protection": "Timer" if (self.protection or {}).get("until") else "In AdGuard"}
             if not full:
-                if due or online or moved:
+                if due or online or moved or self.plugged:
                     self.save_or_say(causes, self.problems)
                 return bool(due) or moved
             problems = {k: text for k, text in self.problems.items() if k == "internet"}
@@ -1086,6 +1088,9 @@ class Modes:
         self.hosts = hosts
         found, connected = links.read(self.config.devices_folder, self.config.lan_device)
         self.links = {mac: link for mac, link in (self.links | found).items() if link in connected}
+        self.plugged = [d for d in self.state["devices"] if self.links.get(d["mac"], d.get("link")) != d.get("link")]
+        for device in self.plugged:
+            device["link"] = self.links[device["mac"]]
         return placed() != before
 
     def read_network(self) -> dict[str, dict]:
@@ -1371,7 +1376,7 @@ class Modes:
             hosts = self.hosts
             devices = [{**d, "ip": next(iter(now.get(d["mac"], [])), None), "next": self.next_change(d), "day": self.schedule_of(d),
                         "internet": {**d["internet"], "next": self.next_change(d, "internet"), "day": self.schedule_of(d, "internet")},
-                        "use": self.traffic.today(d["mac"]), "link": self.links.get(d["mac"])} for d in self.entries()]
+                        "use": self.traffic.today(d["mac"]), "link": self.links.get(d["mac"]) or d.get("link"), "linked": d["mac"] in self.links} for d in self.entries()]
             strangers = [{"mac": mac, "ip": now[mac][0], "name": hosts[mac]["name"], "link": self.links.get(mac)}
                          for mac in hosts if not self.device(mac) and now.get(mac)]
             pairing = self.current_pairing()

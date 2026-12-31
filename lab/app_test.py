@@ -234,6 +234,20 @@ def run(server: agh.TestAGH, app: App) -> None:
     check("the device is added", status == 200 and state["devices"][0]["name"] == "Blue iPad", state)
     app.call("/api/devices/put", {"mac": LAPTOP[0], "name": "Laptop", "mode": "adguard"})
     expect(server, "a device set up to start on AdGuard", LAPTOP[1], "adguard")
+    linked = lambda: {d["name"]: (d["link"], d["linked"]) for d in app.call("/api/state")[1]["devices"]}
+    app.heard(ipad="lan1", laptop="lan2")
+    time.sleep(1.6)
+    check("each has its port", linked() == {"Blue iPad": ("1", True), "Laptop": ("2", True)}, linked())
+    app.heard()
+    app.stop()
+    app.start()
+    time.sleep(FIRST_ROUND)
+    check("also one that sleeps while the app starts again", linked() == {"Blue iPad": ("1", True), "Laptop": ("2", True)}, linked())
+    (app.net / "lan2/carrier").write_text("0\n")
+    time.sleep(1.6)
+    check("one whose cable is out was there last", linked()["Laptop"] == ("2", False), linked())
+    (app.net / "lan2/carrier").write_text("1\n")
+    app.heard(laptop="lan2")
     check("the device's own page shows its mode",
           app.call("/api/device", source=IPAD[1])[1] == {"known": True, "name": "Blue iPad", "next": None, "profile": {
               "id": "study", "name": "Study", "says": "A short list of sites, and nothing else.",

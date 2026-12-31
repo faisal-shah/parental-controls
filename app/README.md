@@ -196,8 +196,8 @@ address, or an IP address that two devices claim, counts as not set up. A device
 is away keeps its address, unless another device gets it.
 
 The page shows how each is connected: *Wi-Fi*, or *Cable* and the number of the router's port.
-It is what the router's bridge last heard (`/sys/class/net/br-lan/brforward`), so after a start
-of the app it is there once the device has sent something. Behind a switch or an access point,
+It is what the router's bridge last heard (`/sys/class/net/br-lan/brforward`), and is kept in `state.json`. *Asleep or away*
+means that the router has not heard the device since it was set up, *Not connected* that nothing is in the port that it was in. Behind a switch or an access point,
 every device has the port that this is plugged into.
 
 ## Timers and schedules

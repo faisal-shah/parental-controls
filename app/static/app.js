@@ -184,13 +184,15 @@ const LINKS = {
   unknown: '<path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M3 12h18M12 3c-5 5-5 13 0 18M12 3c5 5 5 13 0 18"/>'};
 const linkOf = link => !link ? "unknown" : link === "wifi" ? link : "cable";
 const linkText = link => !link ? "" : link === "wifi" ? "Wi-Fi" : /^\d+$/.test(link) ? `Cable, port ${link}` : `Cable, ${link}`;
+// Of one that is set up. The router hears nothing of a device that sleeps, so it may not know yet; and what it knew may be out of its port.
+const linkOfDevice = d => !d.link ? "Asleep or away" : d.linked ? linkText(d.link) : `Not connected. Last: ${linkText(d.link)}`;
 const linkArt = (link, extra = "", more = "") => `<svg class="art net ${extra}" viewBox="0 0 24 24" aria-hidden="true">${LINKS[linkOf(link)]}${more}</svg>`;
 const CROSS = '<path class="gap" d="M4 3l16 18"/><path d="M4 3l16 18"/>';
 
 // The colour of a card is that of the internet, and follows the switch: see app.css. The
 // profile has its own colour on a part of it.
 function card(d) {
-  const small = d.mac === "others" ? "Devices you have not set up" : [linkText(d.link), d.use.today && `${bytes(d.use.today)} today`].filter(Boolean).join(" · ");
+  const small = d.mac === "others" ? "Devices you have not set up" : [linkOfDevice(d), d.use.today && `${bytes(d.use.today)} today`].filter(Boolean).join(" · ");
   return `<article class="device" data-mode="${d.mode}">${linkArt(d.link, "on")}${linkArt(d.link, "off", CROSS)}
     <button class="name" id="name-${d.mac}" data-one="${d.mac}"><span><b>${esc(d.name)}</b>${small && `<small>${small}</small>`}</span></button>
     ${onlineToggle(d)}
@@ -458,7 +460,7 @@ function deviceSheet(device) {
     <div class="field"><label for="device-name">Name</label>
       <input id="device-name" maxlength="40" autocomplete="off" placeholder="Such as Blue iPad" value="${esc(device.name)}" required></div>
     ${known ? "" : `<div class="field"><b>Start on</b>${chooser("start-on", "Start on", state.default)}</div>`}
-    <dl class="facts">${device.link ? `<dt>Connected by</dt><dd>${esc(linkText(device.link))}</dd>` : ""}<dt>Address</dt><dd>${esc(device.ip || "Not on the network now")}</dd>
+    <dl class="facts">${known || device.link ? `<dt>Connection</dt><dd>${esc(known ? linkOfDevice(known) : linkText(device.link))}</dd>` : ""}<dt>Address</dt><dd>${esc(device.ip || "Not on the network now")}</dd>
       <dt>Hardware address</dt><dd>${esc(device.mac)}</dd></dl>
     ${privateMac(device.mac) ? '<p class="soft">This device uses a private Wi-Fi address. On an iPhone or iPad, keep it on Fixed for this network, or it will need setting up again.</p>' : ""}
     <button class="main">Save</button>
