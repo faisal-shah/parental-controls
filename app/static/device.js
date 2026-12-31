@@ -48,7 +48,7 @@ function oneTab(track, d) {
     : "Cut off, whatever its profile. It still reaches this app, a printer and all else at home.";
   const when = now.next ? `Until ${clockTime(now.next.at)}, then ${online ? now.next.mode : name(now.next.mode)}` : "Until you change it";
   const own = d.mac === "others" || !TRACKS[track].house().length ? "" : " The house schedule fills the times that have none of its own.";
-  return `<section class="state tint" data-is="${now.mode}" style="${tint(now.mode)}">${online ? NET[now.mode] : art(profileOf(d.mode))}
+  return `<section class="state tint" data-is="${now.mode}" style="${tint(now.mode)}">${online ? linkArt(d.link, now.mode, now.mode === "off" ? CROSS : "") : art(profileOf(d.mode))}
       <h2>${esc(name(now.mode))}</h2><p>${esc(says)}</p>
       <button class="when" id="one-when" data-timer="${d.mac}" data-track="${track}">${CLOCK}<span>${esc(when)}</span></button>
       ${online ? onlineToggle(d, "one-") : chooser(`one-mode`, `Profile of ${d.name}`, d.mode, {set: d.mac})}</section>

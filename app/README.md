@@ -12,6 +12,7 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `server.py` | The server, and the logic for devices, timers, schedules and pairing |
 | `profiles.py` | Reads and checks `profiles.json` and `sites/`, and builds AdGuard's rules |
 | `library.py` | Profiles and services made in the app: checking, changing, saving to a file and restoring |
+| `links.py` | How each device is connected: by which port, or by Wi-Fi |
 | `internet.py` | The firewall: which devices may use the internet, and how much each uses |
 | `activity.py` | The numbers for the graphs, and AdGuard's log of lookups for each device |
 | `history.py` | What was changed, when and from where |
@@ -193,6 +194,11 @@ To add a device, tap *Add a device* and scan the QR code with it, or type the co
 the address shown; or tap *Set up* beside it in the list of devices on the network. A device with a new MAC
 address, or an IP address that two devices claim, counts as not set up. A device that
 is away keeps its address, unless another device gets it.
+
+The page shows how each is connected: *Wi-Fi*, or *Cable* and the number of the router's port.
+It is what the router's bridge last heard (`/sys/class/net/br-lan/brforward`), so after a start
+of the app it is there once the device has sent something. Behind a switch or an access point,
+every device has the port that this is plugged into.
 
 ## Timers and schedules
 

@@ -21,6 +21,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,7 @@ OUTSIDE, PASSWORD = "127.0.0.5", "correct horse battery"
 IPAD = ("16:00:00:00:00:01", "127.0.1.11")
 LAPTOP = ("5c:00:00:00:00:02", "127.0.1.12")
 PHONE = ("5c:00:00:00:00:03", "127.0.1.13")
+PORTS = {"lan1": 1, "lan2": 2, "eth5": 258, "wl0": 4}  # of the router's bridge, with the kernel's numbers
 GAME, SCHOOL, AD = "games.example", "www.khanacademy.org", "ads.doubleclick.net"
 EXPECT = {"study": ("open", "blocked", "blocked"), "adguard": ("open", "open", "blocked"),
           "adguard-off": ("open", "open", "open")}
@@ -87,7 +89,25 @@ class App:
         self.table.parent.mkdir()
         self.nft.write_text(f'#!/bin/sh\nexec /usr/bin/python3 -B {ROOT}/lab/fake_nft.py {self.table.parent} "$@"\n')
         self.nft.chmod(0o755)
+        self.net = state / "net"
+        (self.net / "br-lan/brif").mkdir(parents=True)
+        for name, number in PORTS.items():
+            (self.net / name / "brport").mkdir(parents=True)
+            (self.net / name / "brport/port_no").write_text(f"{number:#x}\n")
+            (self.net / name / "carrier").write_text("1\n")
+            (self.net / "br-lan/brif" / name).symlink_to(self.net / name / "brport")
+        (self.net / "wl0/phy80211").mkdir()
+        self.heard()
         self.start()
+
+    def heard(self, **on: str) -> None:
+        """The table of the kernel's bridge: on which port it last heard the MAC address of each of these."""
+        def row(mac: str, port: str, own: int) -> bytes:
+            return struct.pack("=6s2B4x2B2x", bytes.fromhex(mac.replace(":", "")), PORTS[port] & 255, own, PORTS[port] >> 8, 0)
+
+        (self.net / "br-lan/brforward").write_bytes(
+            b"".join(row({"ipad": IPAD, "laptop": LAPTOP, "phone": PHONE}[who][0], port, 0) for who, port in on.items())
+            + row("5c:00:00:00:00:99", "lan1", 1))  # the port's own address
 
     def command(self, action: str) -> None:
         subprocess.run(["/usr/bin/python3", str(APP), action], env=self.env(), check=True)
@@ -97,7 +117,7 @@ class App:
                "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": self.server.user,
                "ADGUARD_PASSWORD": self.server.password, "LAN": "127.0.1.1/24",
                "APP_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
-               "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours),
+               "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours), "NETWORK_DEVICES": str(self.net),
                "APP_STATUS": str(self.state / "status.json"), "APP_REQUEST": str(self.run / "request"), "APP_PORT": str(self.port)}
 
     def start(self) -> None:
@@ -174,6 +194,24 @@ def run(server: agh.TestAGH, app: App) -> None:
     app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
     state = app.call("/api/state")[1]
     check("the three devices are listed", [d["name"] for d in state["strangers"]] == ["iPad", "laptop", "Pixel"], state["strangers"])
+    links = lambda: {d["name"]: d["link"] for d in app.call("/api/state")[1]["strangers"]}
+    check("how they are connected is not known yet", set(links().values()) == {None}, links())
+    app.heard(ipad="wl0", laptop="lan2", phone="eth5")
+    time.sleep(1.6)
+    known = {"iPad": "wifi", "laptop": "2", "Pixel": "eth5"}
+    check("then each has its port, or Wi-Fi", links() == known, links())
+    app.heard()
+    time.sleep(1.6)
+    check("which stays when it is silent", links() == known, links())
+    (app.net / "lan2/carrier").write_text("0\n")
+    app.heard(ipad="lan1")
+    time.sleep(1.6)
+    check("until its cable is out, or it is elsewhere", links() == known | {"laptop": None, "iPad": "1"}, links())
+    (app.net / "lan2/carrier").write_text("1\n")
+    (app.net / "br-lan/brforward").rename(app.net / "away")
+    time.sleep(1.6)
+    check("a router without such a table is no problem", app.call("/api/state")[0] == 200 and links()["iPad"] == "1", links())
+    (app.net / "away").rename(app.net / "br-lan/brforward")
     expect(server, "an unknown device", IPAD[1], "adguard")
     app.call("/api/modes", {"changes": [{"mac": "others", "mode": "study"}]})
     expect(server, "an unknown device, Everything else on study", IPAD[1], "study")
@@ -1875,6 +1913,7 @@ def shots(app: App, folder: Path, status: dict) -> None:
 
     folder.mkdir(parents=True, exist_ok=True)
     app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel-9"), ("5c:00:00:00:00:04", "127.0.1.14", "Chromebook"))
+    app.heard(ipad="wl0", laptop="lan2", phone="wl0")
     app.call("/api/modes", {"changes": [{"mac": "others", "mode": "study"}]})
     print("Pages in a browser")
     errors: list[str] = []
@@ -1921,6 +1960,11 @@ def shots(app: App, folder: Path, status: dict) -> None:
         shot("phone-set-up")
         page.click("#device .main")
         page.wait_for_selector(".device")
+        page.wait_for_selector(".device:has-text('Blue iPad')")
+        said = page.locator("#strangers small").all_inner_texts()
+        check("a device that is not set up says where it is plugged in", said == ["Cable, port 2 · 127.0.1.12", "Wi-Fi · 127.0.1.13", "127.0.1.14"], said)
+        page.locator("#strangers").scroll_into_view_if_needed()
+        shot("phone-not-set-up")
         for name, new, mode in (("laptop", "Family laptop", "adguard"), ("Pixel-9", "Pixel", "adguard-off")):
             page.locator("#strangers li", has_text=name).get_by_role("button").click()
             page.fill("#device-name", new)

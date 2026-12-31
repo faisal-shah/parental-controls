@@ -177,14 +177,21 @@ const strip = (changes, tintOf = TRACKS.profile.tint) => `<span class="strip">${
 // `at` tells apart the same switch on two pages.
 const onlineToggle = (d, at = "") => toggle(`${at}net-${d.mac}`, d.internet.mode === "on", "Internet", onlineText(d.internet), `data-net="${d.mac}" aria-label="Internet for ${esc(d.name)}"`);
 
-const NET = {on: '<svg class="art net on" viewBox="0 0 24 24"><path d="M2.5 9.5a14 14 0 0 1 19 0M5.8 13a9.3 9.3 0 0 1 12.4 0M9 16.4a4.6 4.6 0 0 1 6 0"/><circle cx="12" cy="19.6" r=".7"/></svg>',
-  off: '<svg class="art net off" viewBox="0 0 24 24"><path d="M2.5 9.5a14 14 0 0 1 5.6-3.3M12.6 5.6a14 14 0 0 1 8.9 3.9M5.8 13a9.3 9.3 0 0 1 4.6-2.3M15 11.4a9.3 9.3 0 0 1 3.2 1.6M9 16.4a4.6 4.6 0 0 1 6 0M4 3l16 18"/><circle cx="12" cy="19.6" r=".7"/></svg>'};
+// How a device is connected: by Wi-Fi, by one of the router's ports, or not known.
+const LINKS = {
+  wifi: '<path d="M2.5 9.5a14 14 0 0 1 19 0M5.8 13a9.3 9.3 0 0 1 12.4 0M9 16.4a4.6 4.6 0 0 1 6 0"/><circle cx="12" cy="19.6" r=".7"/>',
+  cable: '<path d="M3.5 5h17v10.5H17V19H7v-3.5H3.5zM7.6 5v4M10.5 5v4M13.5 5v4M16.4 5v4"/>',
+  unknown: '<path d="M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M3 12h18M12 3c-5 5-5 13 0 18M12 3c5 5 5 13 0 18"/>'};
+const linkOf = link => !link ? "unknown" : link === "wifi" ? link : "cable";
+const linkText = link => !link ? "" : link === "wifi" ? "Wi-Fi" : /^\d+$/.test(link) ? `Cable, port ${link}` : `Cable, ${link}`;
+const linkArt = (link, extra = "", more = "") => `<svg class="art net ${extra}" viewBox="0 0 24 24" aria-hidden="true">${LINKS[linkOf(link)]}${more}</svg>`;
+const CROSS = '<path class="gap" d="M4 3l16 18"/><path d="M4 3l16 18"/>';
 
 // The colour of a card is that of the internet, and follows the switch: see app.css. The
 // profile has its own colour on a part of it.
 function card(d) {
-  const small = d.mac === "others" ? "Devices you have not set up" : d.use.today ? `${bytes(d.use.today)} today` : "";
-  return `<article class="device" data-mode="${d.mode}">${NET.on}${NET.off}
+  const small = d.mac === "others" ? "Devices you have not set up" : [linkText(d.link), d.use.today && `${bytes(d.use.today)} today`].filter(Boolean).join(" · ");
+  return `<article class="device" data-mode="${d.mode}">${linkArt(d.link, "on")}${linkArt(d.link, "off", CROSS)}
     <button class="name" id="name-${d.mac}" data-one="${d.mac}"><span><b>${esc(d.name)}</b>${small && `<small>${small}</small>`}</span></button>
     ${onlineToggle(d)}
     <div class="on-it tint" style="${tintOf(d.mode)}">${art(profileOf(d.mode))}${chooser(`mode-${d.mac}`, `Profile of ${d.name}`, d.mode, {set: d.mac})}
@@ -227,7 +234,7 @@ function draw() {
       <button class="main" data-add>Add the first device</button></div>`) + card(others);
   $("strangers").innerHTML = strangers.length ? `<h2>Not set up yet</h2>
     <p class="soft">These are on the network and follow Everything else.</p>
-    <ul class="rows">${strangers.map(d => `<li><div><b>${esc(d.name || "Unnamed device")}</b><small>${esc(d.ip)}</small></div>
+    <ul class="rows">${strangers.map(d => `<li>${linkArt(d.link)}<div><b>${esc(d.name || "Unnamed device")}</b><small>${[linkText(d.link), d.ip].filter(Boolean).map(esc).join(" · ")}</small></div>
       <button class="plain" data-stranger="${esc(d.mac)}">Set up</button></li>`).join("")}</ul>` : "";
   const {installed} = state;
   $("to-adguard").href = state.adguard.startsWith(":") ? `http://${location.hostname}${state.adguard}/` : state.adguard;
@@ -451,7 +458,7 @@ function deviceSheet(device) {
     <div class="field"><label for="device-name">Name</label>
       <input id="device-name" maxlength="40" autocomplete="off" placeholder="Such as Blue iPad" value="${esc(device.name)}" required></div>
     ${known ? "" : `<div class="field"><b>Start on</b>${chooser("start-on", "Start on", state.default)}</div>`}
-    <dl class="facts"><dt>Address</dt><dd>${esc(device.ip || "Not on the network now")}</dd>
+    <dl class="facts">${device.link ? `<dt>Connected by</dt><dd>${esc(linkText(device.link))}</dd>` : ""}<dt>Address</dt><dd>${esc(device.ip || "Not on the network now")}</dd>
       <dt>Hardware address</dt><dd>${esc(device.mac)}</dd></dl>
     ${privateMac(device.mac) ? '<p class="soft">This device uses a private Wi-Fi address. On an iPhone or iPad, keep it on Fixed for this network, or it will need setting up again.</p>' : ""}
     <button class="main">Save</button>
@@ -504,7 +511,7 @@ async function pairSheet() {
     if (now === shown) return;
     shown = now;
     if (now === "found") {
-      const device = {mac: p.mac, name: find(p.mac)?.name || p.host_name, ip: p.ip};
+      const device = {mac: p.mac, name: find(p.mac)?.name || p.host_name, ip: p.ip, link: p.link};
       open = null;
       return deviceSheet(device);
     }

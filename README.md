@@ -168,6 +168,23 @@ and dnsmasq has some of them. Then set:
 
 The rules for the profiles are not among these: the app writes them.
 
+If the router is behind another one, printers and the like on that one's network can be used, but
+are not found by themselves: they announce themselves with mDNS, which stays within a network. This
+passes it on, both ways:
+
+```sh
+apk add mdns-repeater
+uci delete mdns_repeater.main.interface
+uci add_list mdns_repeater.main.interface=br-lan        # the names of the devices, not of the networks
+uci add_list mdns_repeater.main.interface=wan
+uci commit mdns_repeater
+service mdns-repeater restart
+```
+
+Avahi's reflector does not do: 0.9-rc5 garbles the NSEC records in what it passes on
+([avahi#379](https://github.com/avahi/avahi/issues/379)), and Android
+then drops the whole message.
+
 Cloudflare is the second filter because it is independent: another company's
 lists, applied in every profile. To check it, look up `nudity.testcategory.com`; it
 answers `0.0.0.0`.

@@ -47,6 +47,7 @@ import activity
 import history
 import internet
 import library
+import links
 import profiles
 import updater
 
@@ -124,6 +125,7 @@ class Config:
     neighbours: Path
     nft: str = "/usr/sbin/nft"
     lan_device: str = "br-lan"
+    devices_folder: Path = Path("/sys/class/net")
     offloading: bool = False  # the router's flow offloading, which passes by all firewall rules
 
     @classmethod
@@ -143,7 +145,8 @@ class Config:
                 Path(env.get("PROFILES") or profiles.FILE),
                 Path(env.get("APP_STATUS", updater.STATUS)), Path(env.get("APP_REQUEST", updater.REQUEST)),
                 Path(env.get("LEASES", "/tmp/dhcp.leases")), Path(env.get("NEIGHBOURS", "/proc/net/arp")),
-                env.get("NFT", cls.nft), env.get("LAN_DEVICE", cls.lan_device), env.get("OFFLOADING") == "1")
+                env.get("NFT", cls.nft), env.get("LAN_DEVICE", cls.lan_device),
+                Path(env.get("NETWORK_DEVICES", cls.devices_folder)), env.get("OFFLOADING") == "1")
         except ValueError as exc:
             raise SystemExit(f"bad setting: {exc}") from exc
 
@@ -301,6 +304,7 @@ class Modes:
         self.conflicts: dict[str, str] = {}  # what other clients in AdGuard stand in the way of
         self.strays: dict[str, str] = {}  # other clients in AdGuard that decide for a device behind the router
         self.hosts: dict[str, dict] = {}  # what is on the network now: MAC -> its addresses and name
+        self.links: dict[str, str] = {}  # MAC -> the port that it was last heard on, or Wi-Fi
         self.failed_logins: dict[str, list[float]] = {}
         self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
                       "schedule": [], "internet_schedule": [], "managed": [], "tags": {}, "rules": [], "sessions": {},
@@ -1080,6 +1084,8 @@ class Modes:
         for device in self.state["devices"]:
             device["ips"] = hosts.get(device["mac"], {}).get("ips") or [ip for ip in device["ips"] if ip not in claimed]
         self.hosts = hosts
+        found, connected = links.read(self.config.devices_folder, self.config.lan_device)
+        self.links = {mac: link for mac, link in (self.links | found).items() if link in connected}
         return placed() != before
 
     def read_network(self) -> dict[str, dict]:
@@ -1365,13 +1371,13 @@ class Modes:
             hosts = self.hosts
             devices = [{**d, "ip": next(iter(now.get(d["mac"], [])), None), "next": self.next_change(d), "day": self.schedule_of(d),
                         "internet": {**d["internet"], "next": self.next_change(d, "internet"), "day": self.schedule_of(d, "internet")},
-                        "use": self.traffic.today(d["mac"])} for d in self.entries()]
-            strangers = [{"mac": mac, "ip": now[mac][0], "name": hosts[mac]["name"]}
+                        "use": self.traffic.today(d["mac"]), "link": self.links.get(d["mac"])} for d in self.entries()]
+            strangers = [{"mac": mac, "ip": now[mac][0], "name": hosts[mac]["name"], "link": self.links.get(mac)}
                          for mac in hosts if not self.device(mac) and now.get(mac)]
             pairing = self.current_pairing()
             if pairing:
                 pairing = {k: pairing[k] for k in ("code", "ip", "mac", "ends")}
-                pairing["host_name"] = hosts.get(pairing["mac"], {}).get("name", "")
+                pairing |= {"host_name": hosts.get(pairing["mac"], {}).get("name", ""), "link": self.links.get(pairing["mac"])}
             return {"version": VERSION, "profiles": [p.look() for p in self.profiles.values()],
                     "default": self.default, "devices": devices[:-1], "others": devices[-1], "schedules_on": self.state["schedules_on"],
                     "schedule": self.state["schedule"], "internet_schedule": self.state["internet_schedule"],
