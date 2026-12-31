@@ -1,7 +1,7 @@
-# Zoom: from published sources
+# Zoom
 
 Collected 2026-12-25 from published sources. It covers joining by link or meeting
-ID without a Zoom account, in the app or a browser. No meeting was entered: the
+ID without a Zoom account, in the app or a browser. In the browser the
 checks stop before the last Join button.
 
 Under the combined list `zoom.us/join`, a meeting link's page and the browser
@@ -12,10 +12,11 @@ when that host is blocked. A parent
 that joining failed with a reCAPTCHA error on a Chromebook that allows only
 approved sites.
 
-The installed Zoom app was not tested. The list has every host Zoom's article
-gives for it except those under "Left out" below. The article does not say
-whether the app runs a human check. A host can require
-participants to sign in to Zoom.
+Checked 2026-12-31 on the profile *Study* with the Zoom app on an Android tablet,
+without a Zoom account: `zoom.us/test` opens the app, which joins Zoom's test
+meeting after asking for a name, with no human check. It exchanged data on UDP
+port 8801. Sound and picture with other people were not tested. A host can
+require participants to sign in to Zoom.
 
 ## Candidate list: `domains.txt`
 

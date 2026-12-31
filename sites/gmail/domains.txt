@@ -1,5 +1,5 @@
 # Gmail
-# UNTESTED: from Google's and Apple's network articles (see README.md).
+# From Google's and Apple's network articles (see README.md).
 # Google's article also lists www.google.com, which is in google-search/.
 mail.google.com                             # Gmail
 mail-attachment.google.com                  # attachments

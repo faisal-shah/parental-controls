@@ -3,7 +3,9 @@
 Checked 2026-12-25 on the combined list, signed out. `google.com` and
 `www.google.com` open the home page and both resolve to
 `forcesafesearch.google.com`. Google answered the first automated search with
-its "unusual traffic" check, so the results page was not tested.
+its "unusual traffic" check, so the results page was checked on
+2026-12-31 on an Android tablet, signed in, on the profile *Study*: results, their
+pictures and AI Overview appear.
 
 | Entry | Why | Also opens |
 |---|---|---|

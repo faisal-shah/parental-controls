@@ -6,5 +6,6 @@ docs.google.com                             # Docs, Sheets, Slides and Forms edi
 sheets.google.com                           # shortcut to Sheets
 slides.google.com                           # shortcut to Slides
 usercontent.google.com                      # downloads, uploads, pictures in files
+lh3.google.com                              # pictures in Drive's own viewer, and of accounts
 googledrive.com                             # in Google's list
 workspace.google.com                        # where drive.google.com lands when signed out

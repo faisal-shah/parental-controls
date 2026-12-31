@@ -1,9 +1,12 @@
-# Gmail: from published sources
+# Gmail
 
-Collected 2026-12-25 from published sources. Gmail was not used. Under the
+Collected 2026-12-25 from published sources. Checked 2026-12-31 on the profile
+*Study* with the Gmail app on an Android tablet: the inbox, search, sending a mail
+with a picture, receiving it and opening the picture. Gmail in the browser was not
+tested. Under the
 combined list its sign-in page opens, sometimes by way of a
 `workspace.google.com` page (Google Drive list). No source says which hosts the
-Android and iOS apps need.
+iOS app needs.
 
 ## Candidate list: `domains.txt`
 

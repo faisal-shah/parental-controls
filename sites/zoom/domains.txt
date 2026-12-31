@@ -1,5 +1,5 @@
 # Zoom
-# UNTESTED: from Zoom's network article (see README.md in this folder).
+# From Zoom's network article (see README.md in this folder).
 zoom.us                                     # meetings
 zoom.com                                    # meetings and support
 gstatic.com                                 # Google static files; Zoom lists it for all clients
