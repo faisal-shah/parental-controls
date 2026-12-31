@@ -969,6 +969,29 @@ def password_shots(page: object, shot: object) -> None:
     page.wait_for_selector("dialog:not([open])", state="attached")
 
 
+def lost_shots(page: object, shot: object) -> None:
+    """The app cannot be reached for a while: every page says so, and goes on by itself."""
+    print("Out of reach, in a browser")
+    page.click(".device .name")
+    page.wait_for_selector("#one-when")
+    page.route("**/api/state", lambda route: route.abort())
+    page.evaluate("dispatchEvent(new Event('offline'))")
+    page.wait_for_selector("#status:has-text('Looking for the app')", timeout=3000)
+    page.wait_for_selector("#status:has-text('Is this device on the home Wi-Fi?')", timeout=20000)
+    page.evaluate("scrollTo(0, 300)")
+    box = page.locator("#status").bounding_box()
+    check("a page that cannot reach the app says so, also when it is scrolled", box and 0 <= box["y"] < 60, box)
+    page.evaluate("scrollTo(0, 0)")
+    shot("one-lost")
+    page.click("#leave-one")
+    page.wait_for_selector("#home:not([hidden])")
+    check("and so does the next page", page.is_visible("#status"))
+    shot("home-lost")
+    page.unroute("**/api/state")
+    page.wait_for_selector("#status:empty", state="attached", timeout=5000)
+    check("when the app is back, it stops", not page.is_visible("#status"))
+
+
 def online_shots(app: App, folder: Path, page: object, shot: object) -> None:
     """The internet's switches, and the page of what a device did, from numbers that are made up."""
     print("The internet and what a device did, in a browser")
@@ -2080,6 +2103,7 @@ def shots(app: App, folder: Path, status: dict) -> None:
         page.evaluate("document.getElementById('toast').innerHTML = ''; scrollTo(0, 0)")
         shot("phone-home")
         page.screenshot(path=folder / "phone-home-full.png", full_page=True)
+        lost_shots(page, shot)
         port = app.server.http_port
         check("another opens the router's", page.get_attribute("#to-router", "href") == "http://127.0.0.1/", page.get_attribute("#to-router", "href"))
         check("a button opens AdGuard's own pages", page.get_attribute("#to-adguard", "href") == f"http://127.0.0.1:{port}/", page.get_attribute("#to-adguard", "href"))

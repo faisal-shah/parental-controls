@@ -22,13 +22,13 @@ const TRACKS = {
     other: m => m === "on" ? "off" : "on", plan: d => d.internet, house: () => state.internet_schedule},
 };
 
-const send = window.modesApi || (async (path, body) => {
+const send = window.modesApi || (async (path, body, seconds = 20) => {
   let reply;
   try {
-    reply = await fetch(`/api/${path}`, {signal: AbortSignal.timeout(20000), ...body && {
+    reply = await fetch(`/api/${path}`, {signal: AbortSignal.timeout(seconds * 1000), ...body && {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}});
   } catch (error) {
-    throw Object.assign(new Error(error.name === "TimeoutError" ? "The app did not answer within 20 seconds. Its machine may be busy."
+    throw Object.assign(new Error(error.name === "TimeoutError" ? `The app did not answer within ${seconds} seconds. Its machine may be busy.`
       : "Cannot reach the app. Check that this device is on the home Wi-Fi. If it is, the app's machine may be off or starting."), {status: 0});
   }
   const data = await reply.json().catch(() => ({error: `The app sent something unexpected (${reply.status}). Open this page again.`}));
@@ -849,21 +849,32 @@ $("login").onsubmit = async e => {
   }
 };
 
-let next = 0;
+// One line above whatever page is open. It is there only while there is something to say.
+let next = 0, lost = null;  // since when the app does not answer, and why
+
+function drawStatus() {
+  const text = !lost ? "" : Date.now() - lost.since < 12000 ? "Looking for the app" : `${lost.why} Trying again.`;
+  if ($("status").textContent !== text) $("status").textContent = text;
+}
+
 async function refresh() {
   clearTimeout(next);
   if (!document.hidden && $("login").hidden && !working) {
     try {
-      const before = acts, now = await api("state");
+      const before = acts, now = await send("state", null, 8);
+      lost = null;
       if (before === acts) show(now);
     } catch (error) {
       if (error.status === 401) askLogin();
-      else if (state) { state.problems = [`${error.message} What you see below may be out of date.`]; draw(); }
+      else if (state) lost = {since: lost?.since ?? Date.now(), why: error.status ? error.message : "No answer from the app. Is this device on the home Wi-Fi?"};
       else $("loading").textContent = `${error.message} Trying again`;
     }
   }
-  next = setTimeout(refresh, state?.pairing ? 1500 : 10000);
+  drawStatus();
+  clearTimeout(next);  // two may have run at once
+  next = setTimeout(refresh, state?.pairing ? 1500 : lost ? 2500 : 10000);
 }
+for (const change of ["online", "offline"]) window.addEventListener(change, () => refresh());
 const said = sessionStorage.getItem("said");
 sessionStorage.removeItem("said");
 if (said) toast(said);

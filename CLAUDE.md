@@ -49,7 +49,7 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
   `state.json` and the updater's status file, do not rename or remove them.
 - The app and the recorder have releases of their own, and a push is neither. The next
   number of the app is one more than the last; the recorder's is the one in `manifest.json`.
-  The title is what people read in the app. Make a release only when asked:
+  The title is what people read in the app. Make a release when a change that people notice is finished and tested:
 
   ```sh
   gh release create app-NUMBER --target "$(git rev-parse HEAD)" --title "What is new" --notes ""
@@ -66,6 +66,7 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - Every button shows its new state at once, that it is at work until the answer is
   there, and goes back with a reason if it fails: `api()` in `app.js` does this for
   each tap. A page that waits for its first data says so.
+  When the app cannot be reached, the line above every page says so (`drawStatus()`), and goes when it is back.
 - An error says what failed, whether anything was changed, and what to do. It stays
   until it is read, and offers to try again where that can help.
 - The internet switch must not wait for AdGuard, nor a profile for the firewall. A device's
