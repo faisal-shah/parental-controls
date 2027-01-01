@@ -294,6 +294,7 @@ async function act(path, body, done, before = closings) {
   try {
     const now = await api(path, body);
     acts++;
+    if (toastTimer) $("toast").innerHTML = "";  // its Undo is for what was done before this
     show(now);
     late = closings !== before;
     done?.();
