@@ -15,7 +15,7 @@ function drawOne() {
   const {use, ...rest} = d || {};
   const key = JSON.stringify([who, tab, all ? [state.devices.map(({use, ...rest}) => rest), state.schedule, state.internet_schedule] : rest, state.schedules_on, state.profiles, Math.floor(nowMinutes() / 10)]);
   if (choosing()) return;
-  if (key !== pageKey && !(tab === "activity" && box.dataset.showing === `${who} ${tab}`)) {
+  if (key !== pageKey && !(tab === "activity" && box.dataset.showing === `${who} ${tab}` && (all || d))) {
     const focus = document.activeElement?.id;
     pageKey = key;
     box.dataset.showing = `${who} ${tab}`;

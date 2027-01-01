@@ -150,7 +150,8 @@ function chooser(id, label, current, {ids = modes(), name = nameOf, blank = "", 
 let reading = false;
 const SHOWS_OPEN = CSS.supports("selector(select:open)");
 const choosing = () => reading && (!SHOWS_OPEN || Boolean(document.querySelector("select:open")));
-document.addEventListener("focusin", e => { reading = e.target.matches("select[data-set]"); });
+for (const how of ["focusin", "pointerdown", "keydown"])  // one that has the focus already can be opened again
+  document.addEventListener(how, e => { reading = e.target.matches("select[data-set]"); });
 document.addEventListener("focusout", () => { reading = false; });
 // What had the focus gets it again. No person opens the list by this.
 const refocus = el => { el?.focus({preventScroll: true}); reading = false; };
@@ -288,8 +289,7 @@ function failed(error, again) {
 let acts = 0;  // a refresh that was asked for before an action is out of date after it
 let closings = 0, late = false;  // an answer that comes late must not close a sheet that was opened since
 
-async function act(path, body, done) {
-  const before = closings;
+async function act(path, body, done, before = closings) {
   acts++;
   try {
     const now = await api(path, body);
@@ -300,7 +300,7 @@ async function act(path, body, done) {
     return true;
   } catch (error) {
     if (state) show(state);  // with what others brought in the meantime
-    failed(error, () => act(path, body, done));
+    failed(error, () => act(path, body, done, before));
     return false;
   } finally {
     late = false;
@@ -483,7 +483,7 @@ function deviceSheet(device) {
       () => { closeSheet(); toast(known ? "Saved" : `${name} is set up`); });
   };
   if ($("drop")) $("drop").onclick = e => sure(e.target, "It then follows Everything else. Tap again to remove",
-    () => act("devices/remove", {mac: device.mac}, () => { closeSheet(); if (page()) goBack(); }));
+    () => act("devices/remove", {mac: device.mac}, () => { closeSheet(); if (page() === PAGES.device && where().who === device.mac) goBack(); }));
 }
 
 function passwordSheet() {
@@ -504,9 +504,10 @@ function passwordSheet() {
     if (!password) return say("Type the password you use now");
     if (wanted.length < 6) return say("The new password needs at least 6 characters");
     if (wanted !== again) return say("The two new passwords are not the same");
+    const before = closings;
     try {
       await api("password", {password, new: wanted});
-      closeSheet();
+      if (closings === before) closeSheet();
       toast("Password changed");
     } catch (error) {
       if (error.status === 401) askLogin();
@@ -516,8 +517,9 @@ function passwordSheet() {
 }
 
 async function pairSheet() {
-  if (!await act("pairing/start", {})) return;
-  const stop = () => { if (state.pairing) api("pairing/stop", {}).catch(() => {}); };
+  const was = open;
+  if (!await act("pairing/start", {}) || open !== was) return;  // something else was opened meanwhile
+  const stop = () => { if (state?.pairing) api("pairing/stop", {}).catch(() => {}); };
   let shown = "";
   const update = () => {
     const p = state.pairing, now = p ? (p.mac ? "found" : p.code) : "over";
@@ -774,11 +776,13 @@ const explained = facts => !facts.protection ? `AdGuard's protection is off. Unt
 
 async function updateSheet() {
   let now, timer = 0, gone = false;
+  const was = open;
   try {
     now = (await api("updates")).updates;
   } catch (error) {
     return failed(error, updateSheet);
   }
+  if (open !== was) return;  // something else was opened meanwhile
   const start = now.installed.hash;
   const day = at => new Date(at * 1000).toLocaleDateString([], {day: "numeric", month: "short", year: "numeric"});
   const commit = c => {

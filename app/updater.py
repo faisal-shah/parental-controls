@@ -35,6 +35,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zlib
 from datetime import datetime
 from pathlib import Path
 
@@ -164,7 +165,10 @@ class Updater:
             print(f"starting with a new status file: {exc}", file=sys.stderr)
 
     def save(self) -> None:
-        write(STATUS, json.dumps(self.status, indent=1))
+        try:
+            write(STATUS, json.dumps(self.status, indent=1))
+        except OSError as exc:  # full storage; an update may be what frees it, and the app says so itself
+            print(f"the state of the updates is not saved: {exc}", file=sys.stderr)
 
     # What there is
 
@@ -216,7 +220,7 @@ class Updater:
                             member.name = member.name.partition("/")[2]  # without GitHub's own folder
                             if member.name.partition("/")[0] in PARTS:
                                 tar.extract(member, PARTIAL, filter="data")
-                except (tarfile.TarError, EOFError) as exc:
+                except (tarfile.TarError, EOFError, zlib.error) as exc:
                     raise UpdateError(f"What GitHub sent is damaged: {exc}") from exc
             (PARTIAL / ABOUT).write_text(json.dumps(version))
             os.sync()
@@ -282,15 +286,17 @@ class Updater:
         """Start the version from before the update, with the devices and schedules
         as they were: the new one may have changed them in its own way."""
         before = note["before"]
-        self.router.stop()
+        with contextlib.suppress(UpdateError):  # switch() tries it again, and says why not
+            self.router.stop()
         if before:
             try:
                 if STATE_BEFORE.exists():
                     write(STATE, STATE_BEFORE.read_text(), 0o600, STATE.parent.lstat())
-                    STATE_BEFORE.unlink()  # once: what is changed from here on counts
             except OSError as exc:  # full storage; what matters most is that the app runs
                 print(f"the devices are as the new version left them: {exc}", file=sys.stderr)
-            if said := self.switch(VERSIONS / before["hash"]):
+            said = self.switch(VERSIONS / before["hash"])
+            STATE_BEFORE.unlink(missing_ok=True)  # once: what is changed from here on counts
+            if said:
                 with contextlib.suppress(UpdateError):  # it may have stopped halfway, with the app off
                     self.router.restart()
             why += f" Version {before['number']} did not start again either." if said else f" The app is back on version {before['number']}."
@@ -354,9 +360,9 @@ class Updater:
             request = take_request()
             try:
                 self.carry_out(request)
-            except (UpdateError, OSError) as exc:
+            except Exception as exc:  # whatever it is, the page waits for the end
                 shutil.rmtree(PARTIAL, ignore_errors=True)  # it may have filled the storage
-                self.result(False, str(exc))
+                self.result(False, str(exc) if isinstance(exc, UpdateError | OSError) else repr(exc))
                 self.status["result"]["check"] = request.get("do") == "check"
             self.finish()
 

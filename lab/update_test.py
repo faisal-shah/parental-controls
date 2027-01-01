@@ -21,6 +21,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
@@ -51,6 +52,7 @@ class Fake(updater.Router):
     broken: dict[int, str] = {}  # noqa: RUF012  number -> "settings", "start", "later" or "updater"
     offline, waits, previews = False, True, "0"
     stopped_first = True  # by the service of its own version
+    foreign = False  # a version got what a later one had written
 
     def __init__(self) -> None:
         self.runs: int | None = None
@@ -102,6 +104,9 @@ class Fake(updater.Router):
     def restart(self) -> None:
         self.step()
         self.runs, self.waited = self.number(updater.CURRENT), 0
+        state = json.loads(updater.STATE.read_text())  # each version writes it in its own way
+        Fake.foreign = Fake.foreign or state.get("by", 0) > self.runs
+        updater.STATE.write_text(json.dumps(state | {"by": self.runs}))
         self.boots += 1
 
     def stop(self) -> None:
@@ -219,7 +224,7 @@ def bad_versions() -> None:
         boots = router.boots
         now = ask(router, to(6))
         check(f"{what}: the one before runs again", (router.runs, now["installed"]["number"], now["result"]["ok"]) == (5, 5, False), now)
-        check("  with its devices, and the reason", updater.STATE.read_text() == '{"devices": 2}' and now["result"]["log"], now["result"])
+        check("  with its devices, and the reason", json.loads(updater.STATE.read_text())["devices"] == 2 and now["result"]["log"], now["result"])
         check("  and it is not offered to go back to", not now["earlier"] and [c["number"] for c in now["newer"]] == [6], now)
         check("  untouched if the settings do not fit", what != "settings" or router.boots == boots, router.boots)
     router = fresh(5)
@@ -228,8 +233,37 @@ def bad_versions() -> None:
     check("if neither starts, both are named", "6 did not start" in now["result"]["text"] and "5 did not start" in now["result"]["text"], now)
 
 
+def surprises() -> None:
+    print("Something that nobody thought of")
+    router = fresh(5)
+    ask(router, {"do": "check"})
+    for exc in (zlib.error("invalid block type"), RuntimeError("something else")):
+        def fails(*_: object, exc: Exception = exc, **more: object) -> None:
+            raise exc
+
+        real, updater.tarfile.TarFile.extract = updater.tarfile.TarFile.extract, fails
+        now = ask(router, to(6))
+        updater.tarfile.TarFile.extract = real
+        check(f"it is said, and the app runs on: {exc}", str(exc) in now["result"]["text"] and not now["doing"] and router.runs == 5, now)
+    now = ask(router, to(6))
+    check("after that it can be installed", router.runs == 6 and now["result"]["ok"], now)
+
+
 def full_storage() -> None:
     print("The storage is full")
+    router, real = fresh(5), updater.write
+    ask(router, {"do": "check"})
+
+    def not_status(path: Path, *rest: object) -> None:
+        if path == updater.STATUS:
+            raise OSError(28, "No space left on device")
+        real(path, *rest)
+
+    updater.write = not_status
+    ask(router, to(6))
+    updater.write = real
+    check("what it is at cannot be noted: it does it all the same", router.runs == 6)
+
     router, real = fresh(5), updater.os.sync
     ask(router, {"do": "check"})
 
@@ -276,7 +310,7 @@ def power_cuts() -> None:
                 at += 1
                 router = fresh(5)
                 ask(router, {"do": "check"})
-                Fake.broken, Fake.done, Fake.cut_at = broken, 0, at
+                Fake.broken, Fake.done, Fake.cut_at, Fake.foreign = broken, 0, at, False
                 try:
                     ask(router, to(6))
                     break  # there is no such point any more
@@ -287,8 +321,8 @@ def power_cuts() -> None:
                 again.restart()
                 now = ask(again, None)
                 if (again.runs != now["installed"]["number"] or again.runs not in (5, 6) or now["doing"] or updater.UNFINISHED.exists()
-                        or broken.get(again.runs)):
-                    bad = f"cut {at}: runs {again.runs}, {now}"
+                        or broken.get(again.runs) or Fake.foreign):
+                    bad = f"cut {at}: runs {again.runs}, with what a later version wrote: {Fake.foreign}, {now}"
             check(f"{what}: {at - 1} places to cut it", not bad and at > 6, bad or at)
     finally:
         updater.write, updater.os.sync = real
@@ -304,6 +338,7 @@ def main() -> int:
         simple()
         what_counts()
         bad_versions()
+        surprises()
         full_storage()
         power_cuts()
     check("each version was stopped before its service was replaced", Fake.stopped_first)

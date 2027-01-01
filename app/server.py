@@ -84,6 +84,7 @@ MAX_BODY = 512 * 1024  # a file with all of a person's profiles and services
 MAX_STRANGER = 1024  # from one who is not logged in: 20 of the other kind at once would fill the router's memory
 THREAD_STACK = 1 << 20  # the C library of OpenWrt gives 128 KB, which nested JSON overflows
 CLOCK_JUMP = 120  # seconds; more than that is no small correction
+SETTLED = 3600  # after so many seconds a router that gets the time has it
 ROOM = 10 * 1024 * 1024  # of storage that AdGuard's log must leave
 UPDATE_SECONDS = 900  # after this, an update that has not ended is taken for stopped
 REQUEST_SECONDS = 30  # and a request that nobody took, for lost
@@ -297,10 +298,10 @@ def private(path: Path, how: int) -> int:
 
 
 def read_state(path: Path) -> tuple[dict | None, list[str]]:
-    """What was saved last, and what to say about it. If the file is damaged, or the power went
-    between the two steps of Modes.write(), the one before it serves."""
+    """What was saved last, and what to say about it. If the power went between the two steps of
+    Modes.write(), that is the new one; if the file is damaged, the one before it serves."""
     damaged = []
-    for file in (path, path.with_suffix(".old")):
+    for file in (path, path.with_suffix(".new"), path.with_suffix(".old")):
         try:
             saved = json.loads(file.read_text())
             _ = saved["devices"], saved["others"]
@@ -333,7 +334,8 @@ class Modes:
         adguard.gives_way = lambda: bool(self.waiting) and self.repairs == threading.get_ident() and not self.again
         self.again = False  # the clock gave way before it was done, and must not do so twice in a row
         self.clocks = time.time(), time.monotonic()  # at the last tick
-        self.emptied, self.left = -float("inf"), float("inf")  # when AdGuard's log was, by the second clock, and the storage that was free then
+        self.began, self.settled = self.clocks[0], self.clocks[1] + SETTLED  # when this started, by the clock as it is now; and when that must be right
+        self.emptied = -float("inf")  # when AdGuard's log was, by the second clock
         self.moves: list[float] = []  # when a device had another address, in the last minute
         self.next_online = 0.0  # when the internet of a device changes by itself
         self.pairing: dict | None = None
@@ -346,7 +348,7 @@ class Modes:
         self.plugged: list[dict] = []  # the devices for which that has just changed
         self.failed_logins: dict[str, list[float]] = {}
         self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
-                      "schedule": [], "internet_schedule": [], "managed": [], "tags": {}, "sessions": {},
+                      "schedule": [], "internet_schedule": [], "managed": [], "tags": {}, "sessions": {}, "left": None,  # the storage that was free once AdGuard's log was emptied
                       "password": None, "note": None, "own": copy.deepcopy(library.EMPTY),
                       "kept": {kind: [] for kind in library.KINDS},  # see library.keep()
                       "seen": {}}  # what AdGuard was set to, and the version of this app: see look_at_adguard()
@@ -822,10 +824,10 @@ class Modes:
             return shutil.disk_usage(self.config.state_file.parent).free
 
         # Again only if it has grown since: something else may be what fills the storage.
-        if free() < min(ROOM, self.left / 2) and time.monotonic() - self.emptied > 3600:
+        if free() < min(ROOM, (self.state["left"] or 2 * ROOM) / 2) and time.monotonic() - self.emptied > 3600:
             self.emptied = time.monotonic()
             self.adguard.call("querylog_clear", {})
-            self.left = free()
+            self.state["left"] = free()
             self.history.add([("AdGuard", "Query log emptied: the router's storage was almost full", "The app itself")])
 
     def set_protection(self, on: bool, minutes: object) -> None:
@@ -983,20 +985,27 @@ class Modes:
             self.start_tick(True)  # what has to do with AdGuard, once it is known to answer
 
     def follow_jump(self, now: float) -> None:
-        """If the clock was ahead for a while, what was done by it would hold until it is that late
-        again: no schedule would act. Put that at the present, as far from it as it was."""
+        """When the clock is put right, move what was done by the wrong one as far as the clock. What is
+        later than now although nothing is put right was done by a clock that was ahead, before this
+        started: no schedule would act until it is that late again."""
         (before, then), self.clocks = self.clocks, (now, time.monotonic())
         jump = now - before - (self.clocks[1] - then)
-        if abs(jump) < CLOCK_JUMP:
-            return
+        if jumped := abs(jump) >= CLOCK_JUMP:
+            self.began += jump
+        elif self.clocks[1] < self.settled:
+            return  # the router may have started with a clock that is behind, and get the time soon
         with self.lock:
-            if note := self.state["note"]:
-                note["until"] = int(note["until"] + jump)
+            if jumped and self.state["note"]:
+                self.state["note"]["until"] = int(now) + 86400
             for plan in (plan_of(d, track) for d in self.entries() for track in TRACKS):
-                if plan["since"] > now:
-                    # Forward: the router started with a clock that is behind, and this is from before that.
-                    back = jump if jump < 0 else now - plan["since"]
-                    plan.update(since=int(now), until=plan["until"] and int(plan["until"] + back))
+                since = plan["since"]
+                if jumped and (self.began <= since + jump <= now or jump < 0 and since > now):
+                    by = jump
+                elif since > now:
+                    by = now - since
+                else:
+                    continue
+                plan.update(since=min(int(since + by), int(now)), until=plan["until"] and int(plan["until"] + by))
 
     def start_tick(self, full: bool) -> bool:
         """Returns whether AdGuard has to hear of a change."""
@@ -1360,8 +1369,8 @@ class Modes:
         new, token = data.get("new"), secrets.token_urlsafe(32)
         with self.lock:
             self.check_password(ip, data.get("password"), UserError("The password you use now is not that one"))
-            if not isinstance(new, str) or len(new) < PASSWORD_LENGTH:
-                raise UserError(f"The new password needs at least {PASSWORD_LENGTH} characters")
+            if not isinstance(new, str) or not PASSWORD_LENGTH <= len(new) <= 128:  # no more than MAX_STRANGER can log in with
+                raise UserError(f"The new password needs {PASSWORD_LENGTH} to 128 characters")
             before = self.state["password"], self.state["sessions"]
             self.state["password"] = new
             self.state["sessions"] = {self.session(token): int(time.time() + SESSION_SECONDS)}
@@ -1387,7 +1396,8 @@ class Modes:
     def log_out(self, token: str) -> None:
         with self.lock:
             self.state["sessions"].pop(self.session(token), None)
-            self.save()
+            with contextlib.suppress(OSError):  # a full disk must not keep anyone in
+                self.save()
 
     # Updates, which another program makes: see updater.py
 
@@ -1734,11 +1744,11 @@ def main() -> int:
         print(f"listening on port {config.port}", flush=True)
         server.serve_forever()
     finally:  # nobody is left to give the internet back
-        try:
-            modes.firewall.leave()
-            modes.traffic.save()
-        except (internet.FirewallError, OSError) as exc:
-            print(f"stopping: {exc}", file=sys.stderr, flush=True)
+        for leave in (modes.firewall.leave, modes.traffic.save):
+            try:
+                leave()
+            except (internet.FirewallError, OSError) as exc:
+                print(f"stopping: {exc}", file=sys.stderr, flush=True)
     return 0
 
 

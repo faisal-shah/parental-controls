@@ -165,6 +165,8 @@ class Profiles:
         """Those that come with the app. A mistake in them stops an update before it begins."""
         try:
             data, sites = json.loads(path.read_text()), read_sites()
+            if unknown := [x for p in data["profiles"] for x in (*p.keys() - FIELDS, *p.get("layer", {}).keys() - FOLLOWS.keys())]:
+                raise ProfileError(f'{path}: unknown setting "{unknown[0]}"')
             by_id = {entry["id"]: parse(entry, sites, {}) for entry in data["profiles"]}
             return cls(by_id[data["default"]].id, by_id, sites, start=tuple(sites[i].id for i in data["start"]))
         except OSError as exc:
@@ -200,8 +202,6 @@ def pictures() -> list[str]:
 def parse(data: dict, allowed: dict[str, Service], blocked: dict[str, Service]) -> Profile:
     """A profile as profiles.json has it, or as the app keeps one that a person made. What
     is left out follows AdGuard. A version may lack the picture that another had."""
-    if unknown := [*data.keys() - FIELDS, *data.get("layer", {}).keys() - FOLLOWS.keys()]:
-        raise ValueError(f'unknown setting "{unknown[0]}"')
     only, layer = data.get("only"), FOLLOWS | data.get("layer", {})
     if not layer["lists"]:  # AdGuard cannot leave out its lists alone, beside rules of ours
         layer = dict.fromkeys(FOLLOWS, False)

@@ -172,9 +172,12 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
     catalog = profiles.Profiles.load()
     clock = [NOON]
     server.time.time = lambda: clock[0]
+    passed, runs = [0], time.monotonic
+    server.time.monotonic = lambda: runs() + passed[0]  # the clock that nobody can put right
 
     def later(m: server.Modes, minutes: int) -> None:
         clock[0] += 60 * minutes
+        passed[0] += 60 * minutes
         m.tick(full=False)
 
     timer = lambda m: m.set_modes([{"mac": LAPTOP, "mode": "adguard-off", "minutes": 30}])
@@ -375,6 +378,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
     check("and gives way only once, whoever waits", not modes.again)
     modes.set_modes([{"mac": LAPTOP, "mode": "adguard-off", "minutes": 30}])
     clock[0] += 31 * 60
+    passed[0] += 31 * 60
     slow = 1.0  # and a timer ends just then
     thread = threading.Thread(target=modes.tick, args=(False,))
     thread.start()
@@ -486,6 +490,57 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
           and all(server.plan_of(d, t)["since"] <= clock[0] for d in modes.entries() for t in server.TRACKS), modes.device(LAPTOP))
     check("a message from before is still to be read", "Something to read" in modes.problems.values() or modes.state["note"]["until"] > clock[0], modes.problems)
 
+    modes, _, _ = start("", [curfew(), plan])
+    clock[0] += 400 * 86400
+    later(modes, 61)
+    modes.save({})
+    clock[0] -= 400 * 86400
+    modes = server.Modes(modes.config, modes.adguard, catalog)
+    move(modes, **HOSTS)
+    modes.settled = 0
+    later(modes, 1)
+    later(modes, 25 * 60)
+    check("the clock was put right while the app did not run: after an hour the schedules act again", modes.device(IPAD)["internet"]["mode"] == "on", modes.device(IPAD))
+
+    for off, minutes, words in ((-20 * 86400, 120, "20 days behind"), (-3600, 180, "an hour behind"), (3600, 180, "an hour ahead")):
+        modes, _, _ = start("", [curfew(), plan])
+        clock[0] += off
+        modes = server.Modes(modes.config, modes.adguard, catalog)
+        move(modes, **HOSTS)
+        modes.tick(full=False)
+        modes.set_modes([{"mac": LAPTOP, "mode": "off", "minutes": minutes}], "internet")
+        modes.state["note"] = {"text": "Something to read", "until": int(clock[0]) + 86400}
+        later(modes, 5)
+        clock[0] -= off
+        modes.tick(full=False)
+        left = modes.device(LAPTOP)["internet"]["until"] - clock[0]
+        check(f"a timer set by a clock that is {words} runs as long as it should", abs(left - 60 * (minutes - 5)) < 3, left / 60)
+        check("and a message stays for a day", abs(modes.state["note"]["until"] - clock[0] - 86400) < 3600, modes.state["note"])
+
+    modes, _, _ = start("", [curfew(), plan])
+    modes.set_modes([{"mac": LAPTOP, "mode": "off", "minutes": 120}], "internet")
+    until = modes.device(LAPTOP)["internet"]["until"]
+    modes.save({})
+    clock[0] -= 20 * 86400
+    modes = server.Modes(modes.config, modes.adguard, catalog)
+    move(modes, **HOSTS)
+    later(modes, 1)
+    clock[0] += 20 * 86400
+    modes.tick(full=False)
+    check("one from before the restart ends when it was to end", modes.device(LAPTOP)["internet"]["until"] == until, modes.device(LAPTOP)["internet"]["until"] - until)
+
+    print("The power goes while the state is written")
+    modes, _, _ = start("", [curfew(), plan])
+    modes.save({})
+    file = modes.config.state_file
+    file.with_suffix(".old").write_text("{")
+    file.replace(file.with_suffix(".new"))
+    found, notes = server.read_state(file)
+    check("between the two steps: what was written is used", bool(found) and len(found["devices"]) == 2 and not notes, notes)
+    file.write_text("damaged")
+    found, notes = server.read_state(file)
+    check("and if the file is damaged, with a message", bool(found) and len(found["devices"]) == 2 and len(notes) == 1, notes)
+
     print("The night in which the clock skips an hour")
     zone = os.environ.get("TZ")
     os.environ["TZ"] = "America/Chicago"
@@ -529,7 +584,8 @@ def days(seed: int) -> None:
     print(f"Schedules through random days (seed {seed})")
     rng = random.Random(seed)
     clock = [time.mktime((2026, 10, 20, 12, 0, 0, 0, 0, -1))]
-    real, server.time.time = server.time.time, lambda: clock[0]
+    real = server.time.time, server.time.monotonic
+    server.time.time = server.time.monotonic = lambda: clock[0]
 
     class Nothing:
         def __getattr__(self, name: str) -> object:
@@ -592,7 +648,7 @@ def days(seed: int) -> None:
                     bad = f"run {run}: {bad}"
                     break
     finally:
-        server.time.time = real
+        server.time.time, server.time.monotonic = real
     check("16,000 steps: outside a period, the profile or internet last chosen outside one", not bad, bad)
 
 
@@ -651,11 +707,11 @@ def main() -> int:
     days(seed)
     with agh.TestAGH(upstreams=["127.0.0.1:9"]) as test, tempfile.TemporaryDirectory(dir=agh.STATE) as folder:
         login(test, Path(folder))
-        real = server.time.time
+        real = server.time.time, server.time.monotonic
         try:
             interruptions(test, Path(folder))
         finally:
-            server.time.time = real
+            server.time.time, server.time.monotonic = real
     print(f"\n{failures} failed")
     return 1 if failures else 0
 

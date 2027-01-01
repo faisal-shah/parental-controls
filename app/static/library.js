@@ -29,8 +29,7 @@ async function loadLibrary() {
 }
 
 // Ask for a change. The answer has everything as it is then.
-async function change(path, body, done) {
-  const sheets = closings;
+async function change(path, body, done, sheets = closings) {
   acts++;
   try {
     const now = await api(`library/${path}`, body);
@@ -41,7 +40,7 @@ async function change(path, body, done) {
     drawLibrary();
     if (closings === sheets) done?.(before);
   } catch (error) {
-    failed(error, () => change(path, body, done));
+    failed(error, () => change(path, body, done, sheets));
   }
 }
 
@@ -107,7 +106,7 @@ async function profileSheet(id) {
   } catch (error) {
     return failed(error, () => profileSheet(id));
   }
-  if (turn !== profileTurn || sheets !== closings || $("library").hidden) return;  // something else was tapped meanwhile
+  if (turn !== profileTurn || sheets !== closings || $("sheet").open || $("library").hidden) return;  // something else was tapped meanwhile
   const p = lib.profiles.find(o => o.id === id), shown = facts.profiles.find(o => o.id === id), warn = explained(facts);
   if (!p || !shown) {
     toast("This profile is no longer there");
@@ -336,10 +335,10 @@ function editService(kind, from = null, within = null) {
   const back = () => same(start, {name, domains}) && !typed.trim() ? within.back() : toast("This service is not saved yet", "Discard it", within.back);
 
   // Takes what was typed or uploaded into the list. False if some of it is no domain.
-  async function take(text, quiet = false) {
+  async function take(text, quiet = false, sheets = closings) {
     if (text.length > MOST_BYTES) return toast("That is too much for a list of domains"), false;
     try {
-      const sheets = closings, read = await api("library/read", {text});
+      const read = await api("library/read", {text});
       if (closings !== sheets) return false;
       const before = domains.length;
       domains = [...new Set([...domains, ...read.domains])];
@@ -349,7 +348,7 @@ function editService(kind, from = null, within = null) {
       if (read.domains.length && !quiet) toast(`${domainCount(domains.length - before)} added${domains.length - before < read.domains.length ? ", the rest were there" : ""}`);
       return !wrong.length;
     } catch (error) {
-      failed(error, () => take(text));
+      failed(error, () => take(text, quiet, sheets));
       return false;
     }
   }
