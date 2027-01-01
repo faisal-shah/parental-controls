@@ -39,6 +39,7 @@ from rules import ROOT
 
 sys.path.insert(0, str(ROOT / "app"))
 import activity
+import outside
 import server as server_app
 
 APP = ROOT / "app" / "server.py"
@@ -79,6 +80,7 @@ class App:
         self.leases, self.neighbours, self.run = state / "leases", state / "arp", state / "run"
         self.neighbours.write_text("")
         self.run.mkdir()
+        self.wan = ""  # no look at the internet, which the lab does not have
         ubus = state / "bin/ubus"
         ubus.parent.mkdir()
         ubus.write_text(f'#!/bin/sh\necho "$@" >>{state}/ubus.log\n[ ! -e {state}/ubus-refuses ] || {{ echo "Permission denied" >&2; exit 4; }}\n'
@@ -116,7 +118,7 @@ class App:
                "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": self.server.user,
                "ADGUARD_PASSWORD": self.server.password, "LAN": "127.0.1.1/24",
                "APP_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
-               "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours), "NETWORK_DEVICES": str(self.net),
+               "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours), "NETWORK_DEVICES": str(self.net), "WAN_DEVICE": self.wan,
                "APP_STATUS": str(self.state / "status.json"), "APP_REQUEST": str(self.run / "request"), "APP_PORT": str(self.port)}
 
     def start(self) -> None:
@@ -938,6 +940,28 @@ def round_four(server: agh.TestAGH, app: App) -> None:
 
 def version(number: int, says: str) -> dict:
     return {"hash": f"{number:040x}", "number": number, "says": says, "at": 1798000000 + number * 40000}
+
+
+def no_internet(app: App) -> None:
+    """What is wrong in each case: lab/outside_test.py."""
+    print("The router has no internet")
+    app.stop()
+    app.wan = "wan"
+    app.start()
+    said = until = None
+    for until in range(40):
+        time.sleep(.5)
+        if (said := app.call("/api/state")[1]["problems"]) and said[0] == outside.NO_CABLE:
+            break
+    check("the page says why, before all else", said[:1] == [outside.NO_CABLE], (said, until))
+    (app.net / "wan").mkdir()
+    (app.net / "wan/carrier").write_text("1\n")
+    time.sleep(11)
+    said = app.call("/api/state")[1]["problems"]
+    check("and with the cable in, it no longer says that", outside.NO_CABLE not in said, said)
+    app.stop()
+    app.wan = ""
+    app.start()
 
 
 def updates(app: App) -> dict:
@@ -2259,6 +2283,7 @@ def main() -> int:
             speed(app)
             trouble(server, app)
             round_four(server, app)
+            no_internet(app)
             status = updates(app)
             own_library(server, app)
             history(server, app)

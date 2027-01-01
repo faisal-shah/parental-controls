@@ -42,6 +42,7 @@ that this repo sets up it is blocked, and the tests say "test AdGuard did not st
 | `./crawl.py khanacademy --discover ../sites/khanacademy/pages.txt` | Chooses content pages |
 | `./crawl.py khanacademy --pages ../sites/khanacademy/pages.txt --domains ../sites/khanacademy/domains.txt --save out.json` | Visits them all |
 | `./app_test.py --shots DIR` | Runs the app against the test AdGuard: pairing, switching, timers, schedules, the internet with a stand-in for nft (`fake_nft.py`), failures, profiles and services made in the app, its history, built-in ones it has never seen, and its pages in a browser. `HNW_AGH=VERSION:SHA256` with a fresh `HNW_STATE` tests another AdGuard |
+| `./outside_test.py` | Takes the internet away in each way that `outside.py` can tell apart, and reads what it says |
 | `./fault_test.py [SEED]` | Breaks every action at each of its calls to AdGuard and the firewall and each save, with and without a restart, and runs schedules through random days, a clock that is wrong and full storage |
 | `./walk_test.py [SEED] [STEPS]` | Taps through the pages in any order, with answers lost and changes from another phone, and compares what they show with what the app has |
 | `./update_test.py` | Runs the updater against a made-up router and GitHub: updates, going back, versions that do not start, full storage, and a power cut at every step |

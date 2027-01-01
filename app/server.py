@@ -50,6 +50,7 @@ import history
 import internet
 import library
 import links
+import outside
 import profiles
 import updater
 
@@ -134,6 +135,7 @@ class Config:
     lan_device: str = "br-lan"
     devices_folder: Path = Path("/sys/class/net")
     offloading: bool = False  # the router's flow offloading, which passes by all firewall rules
+    wan_device: str = ""  # its port for the internet; empty if this is no router
 
     @classmethod
     def from_env(cls) -> Config:
@@ -153,7 +155,7 @@ class Config:
                 Path(env.get("APP_STATUS", updater.STATUS)), Path(env.get("APP_REQUEST", updater.REQUEST)),
                 Path(env.get("LEASES", "/tmp/dhcp.leases")), Path(env.get("NEIGHBOURS", "/proc/net/arp")),
                 env.get("NFT", cls.nft), env.get("LAN_DEVICE", cls.lan_device),
-                Path(env.get("NETWORK_DEVICES", cls.devices_folder)), env.get("OFFLOADING") == "1")
+                Path(env.get("NETWORK_DEVICES", cls.devices_folder)), env.get("OFFLOADING") == "1", env.get("WAN_DEVICE", ""))
         except ValueError as exc:
             raise SystemExit(f"bad setting: {exc}") from exc
 
@@ -340,6 +342,7 @@ class Modes:
         self.next_online = 0.0  # when the internet of a device changes by itself
         self.pairing: dict | None = None
         self.problems: dict[str, str] = {}
+        self.outside, self.looked, self.look_now = "", 0.0, threading.Event()  # why there is no internet, when that was looked at, and to do it at once
         self.protection: dict | None = None  # AdGuard's main switch, as last seen; None while it does not answer
         self.conflicts: dict[str, str] = {}  # what other clients in AdGuard stand in the way of
         self.strays: dict[str, str] = {}  # other clients in AdGuard that decide for a device behind the router
@@ -1102,6 +1105,21 @@ class Modes:
             beat += 1
             time.sleep(1)
 
+    def run_outside(self) -> None:
+        """See whether there is internet: often while somebody has the page open or something is wrong."""
+        places, before = outside.Places(self.config.wan_device, (str(self.config.lan.ip), 53), self.config.devices_folder), ""
+        while self.config.wan_device:
+            try:
+                now = outside.look(places)
+            except Exception as exc:  # it says nothing then, which is no harm
+                print(f"internet: {exc!r}", file=sys.stderr, flush=True)
+                now = ""
+            if not now or before:  # once may be chance
+                self.outside = now
+            before, self.looked = now, time.monotonic()
+            self.look_now.clear()
+            self.look_now.wait(5 if now else 300)
+
     # What the devices do
 
     def used(self, sums: dict[str, list[int]]) -> None:
@@ -1456,6 +1474,8 @@ class Modes:
 
     def view(self) -> dict:
         updates = self.updates()
+        if self.looked < time.monotonic() - 30:
+            self.look_now.set()
         with self.lock:
             now = self.addresses()
             hosts = self.hosts
@@ -1472,7 +1492,7 @@ class Modes:
                     "default": self.default, "devices": devices[:-1], "others": devices[-1], "schedules_on": self.state["schedules_on"],
                     "schedule": self.state["schedule"], "internet_schedule": self.state["internet_schedule"],
                     "clock": time.localtime().tm_hour * 60 + time.localtime().tm_min, "strangers": strangers,
-                    "pairing": pairing, "problems": list(self.problems.values()),
+                    "pairing": pairing, "problems": [*filter(None, [self.outside]), *self.problems.values()],
                     "setup_url": f"http://{self.config.lan.ip}:{self.config.port}/setup", "protection": self.protection,
                     "changed": self.history.entries[-1:], "adguard": self.adguard_page(),
                     "installed": updates and {**updates["installed"], "newer": len(updates["newer"])}}
@@ -1739,7 +1759,7 @@ def main() -> int:
     http.client._MAXLINE = 4096  # of a header. Python takes 100 of 64 kB from anyone, and keeps them in memory
     try:
         server = Server(config)
-        for work in (modes.run_internet, modes.run_clock, modes.run_activity):
+        for work in (modes.run_internet, modes.run_clock, modes.run_activity, modes.run_outside):
             threading.Thread(target=work, daemon=True).start()
         print(f"listening on port {config.port}", flush=True)
         server.serve_forever()

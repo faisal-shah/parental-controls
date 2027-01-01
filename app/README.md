@@ -13,6 +13,7 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `profiles.py` | Reads and checks `profiles.json` and `sites/`, and builds AdGuard's rules |
 | `library.py` | Profiles and services made in the app: checking, changing, saving to a file and restoring |
 | `links.py` | How each device is connected: by which port, or by Wi-Fi |
+| `outside.py` | Whether the router has internet, and if not, what to do about it |
 | `internet.py` | The firewall: which devices may use the internet, and how much each uses |
 | `activity.py` | The numbers for the graphs, and AdGuard's log of lookups for each device |
 | `history.py` | What was changed, when and from where |
@@ -60,6 +61,11 @@ and settings are called `adguard-profiles`. Settings are in `/etc/config/adguard
 | The page shows a yellow message | It says what is wrong and what to do |
 | A new version misbehaves | *Version* at the foot of the page, *Go back* |
 | The page does not open | Devices keep their last profiles, and their internet off or on. On the router's page, System > Startup, restart `adguard-profiles`; stopping it gives every device the internet back; `logread -e python3` says why it stopped |
+
+When the router has no internet, the first message on the page says why, as far as that can be seen: the router
+has just started, no cable, no address from the box in front, only IPv6, a network that wants a login, nothing outside
+answers, the DNS servers do not answer, or AdGuard gets no answers. It looks each half minute while the page is open, and
+each five minutes otherwise, with one HTTP request to `cp.cloudflare.com` and one lookup by AdGuard.
 
 ## Versions and updates
 

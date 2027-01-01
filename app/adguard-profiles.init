@@ -13,7 +13,7 @@ EXTRA_HELP="	check	Look at the settings and the profiles
 version=$(readlink -f "${APP_VERSION:-/opt/adguard-profiles/current}")
 
 with_settings() { # with_settings COMMAND...: run it with NAME=value for each setting
-	local adguard_url adguard_user adguard_password password port network lan device offloading
+	local adguard_url adguard_user adguard_password password port network lan device wan offloading
 	. /lib/functions/network.sh
 	config_load adguard-profiles
 	config_get adguard_url main adguard_url http://127.0.0.1:3000
@@ -23,9 +23,10 @@ with_settings() { # with_settings COMMAND...: run it with NAME=value for each se
 	config_get port main port 8080
 	config_get network main network lan
 	network_get_subnet lan "$network" && network_get_device device "$network" || return 1
+	network_get_physdev wan wan
 	offloading=$(uci -q get 'firewall.@defaults[0].flow_offloading')
 	"$@" ADGUARD_URL="$adguard_url" ADGUARD_USER="$adguard_user" ADGUARD_PASSWORD="$adguard_password" \
-		APP_PASSWORD="$password" APP_PORT="$port" LAN="$lan" LAN_DEVICE="$device" OFFLOADING="$offloading"
+		APP_PASSWORD="$password" APP_PORT="$port" LAN="$lan" LAN_DEVICE="$device" WAN_DEVICE="$wan" OFFLOADING="$offloading"
 }
 
 server() { # server ACTION NAME=value...
