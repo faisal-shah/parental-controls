@@ -17,7 +17,6 @@ from profiles import OWN, Profile, ProfileError, Profiles
 EMPTY = {"profiles": [], "allowed": [], "blocked": []}
 KINDS = ("allowed", "blocked")
 WORDS = {"profiles": "profile", "allowed": "allowed service", "blocked": "blocked service"}
-LAYER = ("lists", "services", "adult", "malware", "safe_search")  # the parts of AdGuard that a profile follows or not
 MOST = 100  # of each kind
 MOST_DOMAINS = 10_000  # together: AdGuard reads them all at each change
 FORMAT = 1  # of the file with all of them
@@ -93,7 +92,7 @@ def draft(data: dict, there: Profiles, adguard: set[str] | None) -> dict:
         raise ProfileError(f"AdGuard knows no service called {', '.join(sorted(gone))}")
     lists = layer["lists"] is True
     parts = {"lists": lists, "services": lists and layer["services"] is True,
-             **{k: layer[k] if lists and layer[k] in (None, True) else False for k in LAYER[2:]}}
+             **{k: layer[k] if lists and layer[k] in (None, True) else False for k in ("adult", "malware", "safe_search")}}
     return {"only": None if only is None else list(dict.fromkeys(only)), "blocks": list(dict.fromkeys(blocks)),
             "block_services": sorted(set(services)), "layer": parts}
 

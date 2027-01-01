@@ -22,6 +22,7 @@ the update.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -41,6 +42,7 @@ HOME = Path("/opt/adguard-profiles")
 STATUS = HOME / "status.json"
 UNFINISHED = HOME / "unfinished"
 VERSIONS = HOME / "versions"
+PARTIAL = VERSIONS / "partial"  # one that is being unpacked
 CURRENT = HOME / "current"
 STATE = HOME / "state/state.json"
 STATE_BEFORE = HOME / "state.json"
@@ -149,7 +151,7 @@ class Router:
 class Updater:
     def __init__(self, router: Router) -> None:
         self.router = router
-        self.api = f"{router.setting('github', 'https://api.github.com')}/repos/{router.setting('repository', REPOSITORY)}"
+        self.api = f"https://api.github.com/repos/{router.setting('repository', REPOSITORY)}"
         self.previews = router.setting("previews", "0") == "1"  # releases that GitHub marks as such, to try them
         self.status = {"installed": None, "newer": [], "earlier": [], "checked": None, "doing": None,
                        "result": None,
@@ -199,14 +201,12 @@ class Updater:
         self.status["installed"] = here.pop(now, None)
         runs = self.status["installed"] or {"hash": None, "at": 0}
         self.status["earlier"] = sorted((v for v in here.values() if v["at"] < runs["at"]), key=lambda v: v["at"], reverse=True)
-        self.status["newer"] = [v for v in self.status["newer"] if v["at"] > runs["at"] and v["hash"] != runs["hash"]]
+        self.status["newer"] = [v for v in self.status["newer"] if v["at"] > runs["at"]]
 
     def unpack(self, version: dict) -> Path:
         folder = VERSIONS / version["hash"]
         if not folder.exists():
-            partial = VERSIONS / "partial"
-            shutil.rmtree(partial, ignore_errors=True)
-            partial.mkdir(parents=True)
+            PARTIAL.mkdir()
             with tempfile.TemporaryDirectory() as place:
                 archive = Path(place, "version.tar.gz")
                 self.router.fetch(f"{self.api}/tarball/{version['hash']}", archive)
@@ -215,12 +215,12 @@ class Updater:
                         for member in tar:
                             member.name = member.name.partition("/")[2]  # without GitHub's own folder
                             if member.name.partition("/")[0] in PARTS:
-                                tar.extract(member, partial, filter="data")
+                                tar.extract(member, PARTIAL, filter="data")
                 except (tarfile.TarError, EOFError) as exc:
                     raise UpdateError(f"What GitHub sent is damaged: {exc}") from exc
-            (partial / ABOUT).write_text(json.dumps(version))
+            (PARTIAL / ABOUT).write_text(json.dumps(version))
             os.sync()
-            partial.rename(folder)
+            PARTIAL.rename(folder)
         return folder
 
     # Changing the version
@@ -285,16 +285,21 @@ class Updater:
         self.router.stop()
         if before:
             try:
-                if STATE_BEFORE.exists() and STATE.exists():
-                    write(STATE, STATE_BEFORE.read_text(), 0o600, STATE.lstat())
+                if STATE_BEFORE.exists():
+                    write(STATE, STATE_BEFORE.read_text(), 0o600, STATE.parent.lstat())
+                    STATE_BEFORE.unlink()  # once: what is changed from here on counts
             except OSError as exc:  # full storage; what matters most is that the app runs
                 print(f"the devices are as the new version left them: {exc}", file=sys.stderr)
-            said = self.switch(VERSIONS / before["hash"])
+            if said := self.switch(VERSIONS / before["hash"]):
+                with contextlib.suppress(UpdateError):  # it may have stopped halfway, with the app off
+                    self.router.restart()
             why += f" Version {before['number']} did not start again either." if said else f" The app is back on version {before['number']}."
             log = log or said
         else:
+            said = ""
             CURRENT.unlink(missing_ok=True)
-        UNFINISHED.unlink()
+        if not said:  # else the next start of the router tries again
+            UNFINISHED.unlink()
         self.result(False, why, log)
         self.tidy(without=VERSIONS / note["target"]["hash"])
 
@@ -334,9 +339,14 @@ class Updater:
         self.look()
         self.save()
 
-    def run(self) -> None:
+    def clean_up(self) -> None:
+        """After one that was cut short."""
+        shutil.rmtree(PARTIAL, ignore_errors=True)
         if UNFINISHED.exists():
             self.undo_unfinished()
+
+    def run(self) -> None:
+        self.clean_up()
         self.finish()
         while os.path.lexists(REQUEST):  # one may come during another
             self.status["doing"] = {"number": None, "since": int(time.time())}  # before the request goes, so that the page keeps waiting
@@ -345,13 +355,13 @@ class Updater:
             try:
                 self.carry_out(request)
             except (UpdateError, OSError) as exc:
+                shutil.rmtree(PARTIAL, ignore_errors=True)  # it may have filled the storage
                 self.result(False, str(exc))
                 self.status["result"]["check"] = request.get("do") == "check"
             self.finish()
 
     def newest(self) -> None:
-        if UNFINISHED.exists():
-            self.undo_unfinished()
+        self.clean_up()
         self.look()
         target = self.check()[0]
         print(f"Installing version {target['number']}. This takes about a minute.", flush=True)

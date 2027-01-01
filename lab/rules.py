@@ -10,9 +10,14 @@ sys.path.insert(0, str(ROOT / "app"))
 
 import profiles
 
-read_domains = profiles.read_domains
 # The test browser's lookups come from 127.0.0.1.
 TEST_DEVICE = "client=127.0.0.1"
+
+
+def read_domains(path: Path) -> list[str]:
+    """One domain or page per line; "#" starts a comment."""
+    lines = (line.split("#", 1)[0].strip() for line in path.read_text().splitlines())
+    return [line for line in lines if line]
 
 
 def whitelist(domains: list[str], devices: str) -> str:

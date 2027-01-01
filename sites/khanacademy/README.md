@@ -62,8 +62,8 @@ would break the site.
 ## Programming lessons
 
 The seven tracks (JavaScript, HTML/CSS, HTML/JS, jQuery, SQL, games and
-visualizations, natural simulations) work with the list. `lab/scan_programming.py`
-loaded all 279 talk-throughs, challenges and projects and collected what their
+visualizations, natural simulations) work with the list. All 279
+talk-throughs, challenges and projects were loaded, to collect what their
 code loads from outside Khan Academy: jQuery from `ajax.googleapis.com` and
 pictures from `upload.wikimedia.org`. Both are listed. Other outside addresses
 in lesson code (Wikipedia, GitHub gists, Google, YouTube) are links to click,
@@ -88,7 +88,7 @@ Academy switches to its own player and streams from `cdn.kastatic.org`.
 - With `www.youtube.com` allowed, the YouTube player is used again.
 
 Allowing the YouTube player without `youtube.com` would open the whole of
-YouTube to embeds (`lab/youtube_probe.py`):
+YouTube to embeds:
 
 | Allowed besides Khan Academy | The first YouTube upload, unrelated to Khan Academy |
 |---|---|

@@ -50,14 +50,15 @@ async function send(e) {
 async function look() {
   try {
     draw(await (await fetch("/api/device")).json());
+    return true;
   } catch {
-    // keep what is shown; the next look may work
+    return false;  // keep what is shown; the next look may work
   }
 }
 
 // The QR code on the parent's phone has the code in it, after a #.
 async function start() {
-  await look();
+  while (!await look()) await new Promise(done => setTimeout(done, 1000));
   const code = /^#(\d{6})$/.exec(location.hash)?.[1], form = page.querySelector("form");
   history.replaceState(null, "", location.pathname);  // so that opening the page again later does not send an old code
   if (!code || !form) return;

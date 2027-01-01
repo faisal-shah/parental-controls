@@ -36,8 +36,15 @@ class History:
         self.path, self.opened = path, opened
         self.entries: list[dict] = []
         self.lines = 0  # in the file, or too many if it has to be written again
-        if path.exists():
+        text = ""
+        try:
             text = path.read_text(errors="replace")
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(f"history: {exc!r}", file=sys.stderr, flush=True)
+            self.lines = KEEP + SPARE
+        if text:
             for line in text.splitlines():
                 with contextlib.suppress(ValueError):  # the power went while it was written
                     self.entries.append(json.loads(line))

@@ -8,9 +8,9 @@ keeps the last ones. A device's "mode" is the id of the profile it is on. Apart 
 that, the router's firewall lets a device use the internet or not: see internet.py.
 
     server.py                   run; adguard-profiles.init gives it its settings
-    server.py check             read profiles.json and say what is in it
-    server.py check-settings    the same, and look at the settings
+    server.py check             look at the settings and at profiles.json
     server.py remove            take this app's clients and rules out of AdGuard
+    server.py forget-password   back to the password in the settings
 
 Needs nothing but Python 3.13 and its standard library.
 """
@@ -22,11 +22,13 @@ import contextvars
 import copy
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -79,6 +81,10 @@ CODE_SECONDS = 600
 CODE_TRIES = 10  # for each address
 SESSION_SECONDS = 180 * 86400
 MAX_BODY = 512 * 1024  # a file with all of a person's profiles and services
+MAX_STRANGER = 1024  # from one who is not logged in: 20 of the other kind at once would fill the router's memory
+THREAD_STACK = 1 << 20  # the C library of OpenWrt gives 128 KB, which nested JSON overflows
+CLOCK_JUMP = 120  # seconds; more than that is no small correction
+ROOM = 10 * 1024 * 1024  # of storage that AdGuard's log must leave
 UPDATE_SECONDS = 900  # after this, an update that has not ended is taken for stopped
 REQUEST_SECONDS = 30  # and a request that nobody took, for lost
 CONNECTIONS = 20  # at once, for each address
@@ -142,7 +148,7 @@ class Config:
                 env["ADGUARD_URL"].rstrip("/"), env["ADGUARD_USER"], env["ADGUARD_PASSWORD"],
                 ipaddress.IPv4Interface(env["LAN"]), env["APP_PASSWORD"],
                 Path(env.get("APP_STATE", updater.STATE)), int(env.get("APP_PORT", "8080")),
-                Path(env.get("PROFILES") or profiles.FILE),
+                Path(env.get("PROFILES", profiles.FILE)),
                 Path(env.get("APP_STATUS", updater.STATUS)), Path(env.get("APP_REQUEST", updater.REQUEST)),
                 Path(env.get("LEASES", "/tmp/dhcp.leases")), Path(env.get("NEIGHBOURS", "/proc/net/arp")),
                 env.get("NFT", cls.nft), env.get("LAN_DEVICE", cls.lan_device),
@@ -199,11 +205,19 @@ def merge(own: list[dict], shared: list[dict]) -> list[dict]:
 
 def around(schedule: list[dict], now: float) -> tuple[tuple[int, str | None], list[tuple[int, str | None]]]:
     """The last change before `now`, and those of the day after it, in local time."""
-    day = time.localtime(now)
-    times = sorted(
-        ((int(time.mktime((day.tm_year, day.tm_mon, day.tm_mday + offset, 0, c["at"], 0, 0, 0, -1))), c["mode"])
-         for c in schedule for offset in (-1, 0, 1)), key=lambda t: t[0])
+    day, times, last = time.localtime(now), [], 0
+    for offset in (-1, 0, 1):
+        for c in schedule:  # in its own order, also in the night in which the clock skips an hour
+            last = max(last, int(time.mktime((day.tm_year, day.tm_mon, day.tm_mday + offset, 0, c["at"], 0, 0, 0, -1))))
+            times.append((last, c["mode"]))
     return [t for t in times if t[0] <= now][-1], [t for t in times if t[0] > now]
+
+
+def around_ours(rules: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """AdGuard's custom rules before those of this app, its own, and those after them."""
+    start = rules.index(RULES_START) if RULES_START in rules else len(rules)
+    end = rules.index(RULES_END, start) + 1 if RULES_END in rules[start:] else start
+    return rules[:start], rules[start:end], rules[end:]
 
 
 def step(mode: str, resume: str | None, change: str | None) -> tuple[str, str | None]:
@@ -253,13 +267,17 @@ class AdGuard:
         except urllib.error.HTTPError as exc:
             detail = exc.read(300).decode(errors="replace").strip()
             raise Refused(f"AdGuard refused this: {detail}", HTTPStatus.BAD_GATEWAY) from exc
-        except OSError as exc:
+        except (OSError, http.client.HTTPException) as exc:  # the second: it ended while it answered
             reason = getattr(exc, "reason", exc)
             what = ("takes too long to answer" if isinstance(reason, TimeoutError)
                     else "is not running" if isinstance(reason, ConnectionRefusedError)
                     else f"cannot be reached: {getattr(reason, 'strerror', None) or reason}")
             raise UserError(f"AdGuard at {self.url} {what}", HTTPStatus.BAD_GATEWAY) from exc
-        return json.loads(data) if data[:1] in (b"{", b"[") else None
+        if data[:1] in (b"{", b"["):
+            return json.loads(data)
+        if body is None and data.strip() != b"null":
+            raise UserError(f"What answers at {self.url} is not AdGuard, or its setup is not finished: open it in a browser", HTTPStatus.BAD_GATEWAY)
+        return None
 
     def house(self) -> dict:
         """The global settings that a profile can follow or not."""
@@ -278,6 +296,22 @@ def private(path: Path, how: int) -> int:
     return f
 
 
+def read_state(path: Path) -> tuple[dict | None, list[str]]:
+    """What was saved last, and what to say about it. If the file is damaged, or the power went
+    between the two steps of Modes.write(), the one before it serves."""
+    damaged = []
+    for file in (path, path.with_suffix(".old")):
+        try:
+            saved = json.loads(file.read_text())
+            _ = saved["devices"], saved["others"]
+            return saved, [f"{damaged[0]} The one before it is used. Look at the devices and schedules: the last change may be missing."] if damaged else []
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            damaged.append(f"The app's file with the devices is damaged ({exc}).")
+    return None, [f"{damaged[0]} There is no other, so every device has to be set up again."] if damaged else []
+
+
 def clean_name(value: object) -> str:
     name = " ".join(str(value or "").split())
     if not 1 <= len(name) <= 40:
@@ -291,12 +325,16 @@ class Modes:
     def __init__(self, config: Config, adguard: AdGuard, catalog: profiles.Profiles):
         self.config, self.adguard = config, adguard
         self.built_in, self.default = catalog, catalog.default
-        self.services: dict[str, dict] | None = None  # AdGuard's, by id; asked for once
+        self.services: dict[str, dict] | None = None  # AdGuard's, by id; asked for once of each version
+        self.adguard_version = ""
         self.lock = threading.RLock()  # also held while a change is brought to AdGuard
         self.waiting: set[object] = set()  # for the lock, to switch the internet
         self.repairs: int | None = None  # the thread in which the clock only looks at AdGuard
         adguard.gives_way = lambda: bool(self.waiting) and self.repairs == threading.get_ident() and not self.again
         self.again = False  # the clock gave way before it was done, and must not do so twice in a row
+        self.clocks = time.time(), time.monotonic()  # at the last tick
+        self.emptied, self.left = -float("inf"), float("inf")  # when AdGuard's log was, by the second clock, and the storage that was free then
+        self.moves: list[float] = []  # when a device had another address, in the last minute
         self.next_online = 0.0  # when the internet of a device changes by itself
         self.pairing: dict | None = None
         self.problems: dict[str, str] = {}
@@ -308,7 +346,7 @@ class Modes:
         self.plugged: list[dict] = []  # the devices for which that has just changed
         self.failed_logins: dict[str, list[float]] = {}
         self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
-                      "schedule": [], "internet_schedule": [], "managed": [], "tags": {}, "rules": [], "sessions": {},
+                      "schedule": [], "internet_schedule": [], "managed": [], "tags": {}, "sessions": {},
                       "password": None, "note": None, "own": copy.deepcopy(library.EMPTY),
                       "kept": {kind: [] for kind in library.KINDS},  # see library.keep()
                       "seen": {}}  # what AdGuard was set to, and the version of this app: see look_at_adguard()
@@ -317,19 +355,19 @@ class Modes:
         self.traffic = activity.Traffic(config.update_request.with_name("traffic.json"))
         self.firewall = internet.Firewall(config.nft, config.lan_device, self.used)
         self.asked: internet.Access | None = None  # of the firewall, the last time
-        if config.state_file.exists():
-            self.state.update(json.loads(config.state_file.read_text()))
-            for entry in self.entries():
-                entry.setdefault("internet", new_plan("on"))
+        saved, notes = read_state(config.state_file)
+        if saved:
+            self.state |= {k: v for k, v in saved.items() if k in self.state}
             self.links = {d["mac"]: d["link"] for d in self.state["devices"] if d.get("link")}  # one that is asleep says nothing for hours
             self.stored = copy.deepcopy(self.state)
-            notes = self.adopt_services()
+            notes += self.adopt_services()
             self.build()
-            if notes := [*notes, *self.leave_missing_profiles()]:
-                self.state["note"] = {"text": " ".join(notes), "until": int(time.time()) + 86400}
-                print(*notes, file=sys.stderr, flush=True)
+            notes += self.leave_missing_profiles()
         else:
             self.build()
+        if notes:
+            self.state["note"] = {"text": " ".join(notes), "until": int(time.time()) + 86400}
+            print(*notes, file=sys.stderr, flush=True)
 
     def build(self) -> None:
         """All profiles and services: those that come with the app, and a person's own."""
@@ -392,6 +430,8 @@ class Modes:
             json.dump(state, f, indent=1)
             f.flush()
             os.fsync(f.fileno())
+        with contextlib.suppress(OSError):  # the one before, for read_state()
+            path.replace(path.with_suffix(".old"))
         temporary.replace(path)
 
     @contextlib.contextmanager
@@ -416,8 +456,9 @@ class Modes:
     @contextlib.contextmanager
     def change(self, adguard: bool = True):
         """Change the state, the firewall and AdGuard together, or none. AdGuard has no part
-        in the internet, so it may be away then. A conflict in AdGuard that was there
-        before does not stand in the way of other changes."""
+        in the internet, so it may be away then, and the storage full: nobody may stay cut off
+        for that. A conflict in AdGuard that was there before does not stand in the way of
+        other changes."""
         if adguard:
             try:
                 self.ask_first()
@@ -434,7 +475,9 @@ class Modes:
                     self.sync()
                     if new := self.in_conflict().keys() - known.keys():
                         raise UserError(self.in_conflict()[min(new)])
-                self.save()
+                    self.save()
+                else:
+                    self.save_or_say({}, self.problems)
                 self.look_ahead()
             except Exception as exc:
                 # What was already added to AdGuard is ours to take out again.
@@ -592,16 +635,12 @@ class Modes:
         ours = [rule for p in self.profiles.values() if p.has_rules
                 for rule in p.rules(self.state["tags"][p.id], services)]
         self.put_rules([RULES_START, *ours, RULES_END])
-        self.state["rules"] = ours
 
     def put_rules(self, block: list[str]) -> None:
         have = self.adguard.call("filtering/status")["user_rules"] or []
-        start = have.index(RULES_START) if RULES_START in have else len(have)
-        end = have.index(RULES_END, start) + 1 if RULES_END in have[start:] else start
-        # A line of ours outside the block is left from an edit in AdGuard's page.
-        strays = {*self.state["rules"], RULES_START, RULES_END}
-        before, after = ([r for r in part if r not in strays] for part in (have[:start], have[end:]))
-        want = [*before, *block, *after]
+        before, inside, after = around_ours(have)
+        ours = {*block, *inside, RULES_START, RULES_END}  # outside, such a line is left from an edit in AdGuard's page
+        want = [*(r for r in before if r not in ours), *block, *(r for r in after if r not in ours)]
         if want != have:
             self.adguard.call("filtering/set_rules", {"rules": want})
 
@@ -740,8 +779,8 @@ class Modes:
 
     def own_rules(self, filtering: dict) -> list[str]:
         """AdGuard's custom rules that are not from this app."""
-        ours = {*self.state["rules"], RULES_START, RULES_END}
-        return [r for r in filtering["user_rules"] or [] if r and r not in ours and not r.startswith(("!", "#"))]
+        before, _, after = around_ours(filtering["user_rules"] or [])
+        return [r for r in before + after if r and not r.startswith(("!", "#"))]
 
     def adguard_problems(self) -> dict[str, str]:
         """Reasons why AdGuard would not do what the profiles say."""
@@ -752,7 +791,8 @@ class Modes:
         elif not filtering["enabled"]:
             problems["filtering"] = ("AdGuard's filtering is switched off, so no list and no profile's own rule works. "
                                      "In AdGuard, open Settings > General settings and switch on the blocking with filters.")
-        if unknown := {s for p in self.profiles.values() for s in p.block_services} - (self.services or {}).keys():
+        used = {s for p in self.profiles.values() for s in p.block_services}
+        if used and (unknown := used - self.known_services().keys()):
             problems["services"] = f"AdGuard knows no service called {', '.join(sorted(unknown))}, so no profile blocks it"
         return problems
 
@@ -769,9 +809,24 @@ class Modes:
 
     def look_at_protection(self) -> None:
         status = self.adguard.call("status")
+        if status["version"] != self.adguard_version:
+            self.adguard_version, self.services = status["version"], None
         rest = status["protection_disabled_duration"] / 1000
         self.protection = {"on": status["protection_enabled"], "until": int(time.time() + rest) if rest else None}
         self.state["seen"]["protection"] = self.protection["on"]
+
+    def make_room(self) -> None:
+        """AdGuard keeps its log for some days, however long it gets. Before it fills the router's
+        storage, in which then nothing can be saved, it has to go."""
+        def free() -> int:
+            return shutil.disk_usage(self.config.state_file.parent).free
+
+        # Again only if it has grown since: something else may be what fills the storage.
+        if free() < min(ROOM, self.left / 2) and time.monotonic() - self.emptied > 3600:
+            self.emptied = time.monotonic()
+            self.adguard.call("querylog_clear", {})
+            self.left = free()
+            self.history.add([("AdGuard", "Query log emptied: the router's storage was almost full", "The app itself")])
 
     def set_protection(self, on: bool, minutes: object) -> None:
         """AdGuard's main switch, the same as on its own page. AdGuard itself
@@ -808,7 +863,7 @@ class Modes:
 
             return {"profiles": [{**p.look(), "written": says.get(p.id, p.says), "only": None if p.only is None else [s.id for s in p.only],
                                   "blocks": [s.id for s in p.blocks], "block_services": p.block_services, "users": self.users(p.id),
-                                  "layer": {part: getattr(p, part) for part in library.LAYER}} for p in self.profiles.values()],
+                                  "layer": {part: getattr(p, part) for part in profiles.FOLLOWS}} for p in self.profiles.values()],
                     "allowed": shown("allowed"), "blocked": shown("blocked"), "house": house,
                     "adguard": [{"id": s["id"], "name": s["name"], "group": s.get("group_id", "")} for s in services],
                     "pictures": profiles.pictures(), "start": self.all.start}
@@ -871,7 +926,7 @@ class Modes:
                 made = {"id": "", "name": "", "says": "-", "color": "", "picture": None, **library.draft(data, self.all, None)}
             except profiles.ProfileError as exc:
                 raise UserError(str(exc)) from exc
-            return library.clashes(profiles.parse_own(made, self.all.allowed, self.all.blocked), services, house)
+            return library.clashes(profiles.parse(made, self.all.allowed, self.all.blocked), services, house)
 
     # The clock
 
@@ -927,9 +982,26 @@ class Modes:
         if self.start_tick(full) and not full:
             self.start_tick(True)  # what has to do with AdGuard, once it is known to answer
 
+    def follow_jump(self, now: float) -> None:
+        """If the clock was ahead for a while, what was done by it would hold until it is that late
+        again: no schedule would act. Put that at the present, as far from it as it was."""
+        (before, then), self.clocks = self.clocks, (now, time.monotonic())
+        jump = now - before - (self.clocks[1] - then)
+        if abs(jump) < CLOCK_JUMP:
+            return
+        with self.lock:
+            if note := self.state["note"]:
+                note["until"] = int(note["until"] + jump)
+            for plan in (plan_of(d, track) for d in self.entries() for track in TRACKS):
+                if plan["since"] > now:
+                    # Forward: the router started with a clock that is behind, and this is from before that.
+                    back = jump if jump < 0 else now - plan["since"]
+                    plan.update(since=int(now), until=plan["until"] and int(plan["until"] + back))
+
     def start_tick(self, full: bool) -> bool:
         """Returns whether AdGuard has to hear of a change."""
         now, away = time.time(), None
+        self.follow_jump(now)
         if full:
             try:
                 self.ask_first()
@@ -937,6 +1009,9 @@ class Modes:
                 away = exc
         with self.lock:
             moved = self.look_at_network()
+            if moved:  # AdGuard hears of it, and it is saved. One that changes its address all the time has to wait for the full round
+                self.moves = [*(t for t in self.moves if t > time.monotonic() - 60), time.monotonic()]
+                moved = len(self.moves) <= 6
             online, due = self.follow_clock("internet", now), self.follow_clock("profile", now)
             self.apply_internet(again=full)  # before AdGuard, which may be slow or away
             self.look_ahead()
@@ -955,6 +1030,7 @@ class Modes:
                 if away:
                     raise away
                 self.repairs = threading.get_ident()
+                self.make_room()
                 self.sync()
                 problems |= self.conflicts | self.strays | self.shared_addresses() | self.adguard_problems()
             except GivesWay:
@@ -983,8 +1059,8 @@ class Modes:
         try:
             self.save(causes)
         except OSError as exc:
-            problems["disk"] = (f"The app cannot save anything: {exc.strerror}. Nothing can be switched until it can. If the router's "
-                                "storage is full, shorten the query log in AdGuard: Settings > General settings.")
+            problems["disk"] = (f"The app cannot save anything: {exc.strerror}. The internet can be switched, but what you change is lost when the "
+                                "router restarts. If its storage is full, clear the query log in AdGuard: Settings > General settings.")
 
     def look_ahead(self) -> None:
         self.next_online = min((n["at"] for d in self.entries() if (n := self.next_change(d, "internet"))), default=float("inf"))
@@ -1010,7 +1086,8 @@ class Modes:
         beat = 0
         while True:
             try:
-                self.tick(full=beat % 30 == 0 or self.again)
+                # AdGuard is missed: see soon when it is back
+                self.tick(full=beat % (5 if "adguard" in self.problems else 30) == 0 or self.again)
             except Exception as exc:  # keep the clock alive
                 print(f"clock: {exc!r}", file=sys.stderr, flush=True)
             beat += 1
@@ -1087,7 +1164,8 @@ class Modes:
             device["ips"] = hosts.get(device["mac"], {}).get("ips") or [ip for ip in device["ips"] if ip not in claimed]
         self.hosts = hosts
         found, connected = links.read(self.config.devices_folder, self.config.lan_device)
-        self.links = {mac: link for mac, link in (self.links | found).items() if link in connected}
+        here = hosts.keys() | {d["mac"] for d in self.state["devices"]}
+        self.links = {mac: link for mac, link in (self.links | found).items() if link in connected and mac in here}
         self.plugged = [d for d in self.state["devices"] if self.links.get(d["mac"], d.get("link")) != d.get("link")]
         for device in self.plugged:
             device["link"] = self.links[device["mac"]]
@@ -1177,11 +1255,7 @@ class Modes:
             self.state["schedules_on"] = on
             for track in TRACKS:
                 self.start_afresh(self.entries(), track)
-        with contextlib.suppress(UserError):
-            self.ask_first()
-            with self.lock:
-                self.sync()
-                self.save()
+        self.again = True
 
     def start_afresh(self, devices: list[dict], track: str) -> None:
         """After a schedule is edited or switched, only its later changes count. The
@@ -1243,7 +1317,7 @@ class Modes:
             tries = pairing["tries"][ip] = pairing["tries"].get(ip, 0) + 1
             if tries > CODE_TRIES:
                 raise UserError("Too many wrong codes from this device. Ask for a new one.", HTTPStatus.TOO_MANY_REQUESTS)
-            if not hmac.compare_digest(pairing["code"], re.sub(r"\D", "", str(code))):
+            if not hmac.compare_digest(pairing["code"], re.sub(r"\D", "", str(code), flags=re.ASCII)):
                 raise UserError("That is not the code. Check it and try again.")
             self.again |= self.look_at_network()  # the router knows this device by now: it has just spoken to it
             mac = self.mac_of(ip)
@@ -1259,7 +1333,7 @@ class Modes:
         return self.state["password"] or self.config.password
 
     def check_password(self, ip: str, password: object, wrong: UserError) -> None:
-        now = time.time()
+        now = time.monotonic()
         with self.lock:
             recent = [t for t in self.failed_logins.get(ip, []) if t > now - 300]
             if len(recent) >= 8:
@@ -1324,7 +1398,7 @@ class Modes:
             return None
         try:
             found = json.loads(status.read_text())
-        except ValueError:
+        except (OSError, ValueError):
             return None  # damaged; the updater writes a new one
         if not found["installed"]:
             return None  # the first installation has not succeeded yet
@@ -1351,11 +1425,12 @@ class Modes:
         temporary.write_text(json.dumps({"do": data["do"], **wanted[data["do"]]}))
         temporary.replace(request)
         # adguard-profiles-update.init waits for this event, and starts the updater with the rights that this app lacks.
-        said = subprocess.run(["ubus", "call", "service", "event", '{"type": "adguard-profiles.update", "data": {}}'],
-                              capture_output=True, text=True, timeout=10, check=False)
-        if said.returncode:
+        try:
+            subprocess.run(["ubus", "call", "service", "event", '{"type": "adguard-profiles.update", "data": {}}'],
+                           capture_output=True, text=True, timeout=10, check=True)
+        except (OSError, subprocess.SubprocessError) as exc:
             request.unlink(missing_ok=True)
-            raise UserError(f"The updater could not be started: {said.stderr.strip()}", HTTPStatus.BAD_GATEWAY)
+            raise UserError(f"The updater could not be started: {(getattr(exc, 'stderr', '') or str(exc)).strip()}", HTTPStatus.BAD_GATEWAY) from exc
 
     # What the pages show
 
@@ -1445,9 +1520,9 @@ class Handler(BaseHTTPRequestHandler):
         found = re.search(r"(?:^|;\s*)profiles_session=([\w-]+)", self.headers.get("Cookie", ""))
         return found[1] if found else ""
 
-    def body(self) -> object:
+    def body(self, longest: int) -> object:
         length = int(self.headers.get("Content-Length") or 0)
-        if not 0 <= length <= MAX_BODY:
+        if not 0 <= length <= longest:
             self.close_connection = True
             raise UserError("too much data", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
         data = self.rfile.read(length)
@@ -1522,11 +1597,13 @@ class Handler(BaseHTTPRequestHandler):
         # A page on another site cannot send this type without asking first.
         if self.headers.get("Content-Type", "").split(";")[0] != "application/json":
             raise UserError("send JSON", HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
-        data = self.body()
+        if known := self.path not in ("/api/login", "/api/claim"):
+            self.need_login()
+        data = self.body(MAX_BODY if known else MAX_STRANGER)
         if not isinstance(data, dict):
             raise UserError("send a JSON object")
         # The internet's switches and schedules wait for nothing that has to do with AdGuard.
-        fast = modes.logged_in(self.token) and (data.get("track") == "internet" or self.path == "/api/schedules")
+        fast = known and (data.get("track") == "internet" or self.path == "/api/schedules")
         with modes.promptly() if fast else contextlib.nullcontext():
             BY.set(modes.source(ip, self.headers.get("User-Agent", "")))
         if self.path == "/api/login":
@@ -1534,7 +1611,6 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/claim":
             modes.claim(ip, data.get("code"))
             return self.reply({"ok": True})
-        self.need_login()
         if self.path == "/api/password":
             return self.reply_logged_in(modes.change_password(ip, data))
         actions = {
@@ -1610,6 +1686,11 @@ class Server(ThreadingHTTPServer):
             self.open.pop(request, None)
         super().shutdown_request(request)
 
+    def handle_error(self, request: object, client_address: tuple) -> None:
+        """A device that goes away in the middle is no error."""
+        if not isinstance(sys.exception(), OSError):
+            super().handle_error(request, client_address)
+
     def service_actions(self) -> None:
         """Twice a second and after each connection: end those that take too long."""
         with self.guard:
@@ -1619,26 +1700,9 @@ class Server(ThreadingHTTPServer):
                         request.shutdown(socket.SHUT_RDWR)
 
 
-def check(path: Path) -> int:
-    try:
-        catalog = profiles.Profiles.load(path)
-    except profiles.ProfileError as exc:
-        print(exc, file=sys.stderr)
-        return 1
-    print(f"{path}:")
-    for p in catalog.by_id.values():
-        opens = "everything opens" if p.only is None else ", ".join(s.name for s in p.only) or "nothing opens"
-        blocks = [*(d for s in p.blocks for d in s.domains), *p.block_services]
-        print(f"  {p.name}{' (default)' if p.id == catalog.default else ''}: {opens}{', except ' + ', '.join(blocks) if blocks else ''}")
-    return 0
-
-
 def main() -> int:
-    if sys.argv[1:] == ["check"]:
-        return check(Path(os.environ.get("PROFILES") or profiles.FILE))
-    if sys.argv[1:] == ["check-settings"]:  # for updater.py, before it touches the version that runs
-        return check(Config.from_env().profiles_file)
-    if sys.argv[1:] not in ([], ["remove"], ["forget-password"]):
+    action = sys.argv[1:]
+    if action not in ([], ["check"], ["remove"], ["forget-password"]):
         print(__doc__, file=sys.stderr)
         return 2
     config = Config.from_env()
@@ -1646,23 +1710,28 @@ def main() -> int:
         catalog = profiles.Profiles.load(config.profiles_file)
     except profiles.ProfileError as exc:
         raise SystemExit(str(exc)) from exc
+    if action == ["check"]:  # for updater.py, before it touches the version that runs
+        print(f"The settings are complete. The built-in profiles: {', '.join(p.name for p in catalog.by_id.values())}")
+        return 0
     modes = Handler.modes = Modes(config, AdGuard(config), catalog)
-    if sys.argv[1:] == ["forget-password"]:
+    if action == ["forget-password"]:
         BY.set("On the router")
         modes.forget_password()
         return 0
-    if sys.argv[1:]:
+    if action == ["remove"]:
         try:
             modes.leave_adguard()
         except UserError as exc:
             raise SystemExit(str(exc)) from exc
         return 0
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    server = Server(config)
-    for work in (modes.run_internet, modes.run_clock, modes.run_activity):
-        threading.Thread(target=work, daemon=True).start()
-    print(f"listening on port {config.port}", flush=True)
+    threading.stack_size(THREAD_STACK)
+    http.client._MAXLINE = 4096  # of a header. Python takes 100 of 64 kB from anyone, and keeps them in memory
     try:
+        server = Server(config)
+        for work in (modes.run_internet, modes.run_clock, modes.run_activity):
+            threading.Thread(target=work, daemon=True).start()
+        print(f"listening on port {config.port}", flush=True)
         server.serve_forever()
     finally:  # nobody is left to give the internet back
         try:

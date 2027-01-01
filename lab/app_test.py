@@ -50,15 +50,14 @@ PORTS = {"lan1": 1, "lan2": 2, "eth5": 258, "wl0": 4}  # of the router's bridge,
 GAME, SCHOOL, AD = "games.example", "www.khanacademy.org", "ads.doubleclick.net"
 EXPECT = {"study": ("open", "blocked", "blocked"), "adguard": ("open", "open", "blocked"),
           "adguard-off": ("open", "open", "open")}
-# Someone else's profiles.json: other names, a site of their own, extra blocks,
-# settings of its own, and one where nothing opens.
-OTHER_PROFILES = {"default": "homework", "profiles": [
+# Someone else's profiles.json: other names, extra blocks, settings of its own, and one where nothing opens.
+OTHER_PROFILES = {"default": "homework", "start": [], "profiles": [
     {"id": "homework", "name": "Homework", "says": "One school.", "color": "#5b3fa8", "picture": "book",
-     "only": ["wikipedia", {"name": "My school", "domains": ["school.example"]}]},
+     "only": ["wikipedia", "iew"]},
     {"id": "teen", "name": "<b>Teen</b>", "says": "Most things.", "color": "#7fd1c7", "picture": "kite",
-     "block_sites": ["games.example"], "block_services": ["discord", "tiktok", "icloud_private_relay"], "safe_search": False},
-    {"id": "strict", "name": "Strict", "says": "House rules and one more site.", "color": "#d9d9d9",
-     "block_sites": ["wikipedia.org"]},
+     "block_services": ["discord", "tiktok", "icloud_private_relay"], "layer": {"safe_search": False}},
+    {"id": "strict", "name": "Strict", "says": "House rules and one more service.", "color": "#d9d9d9",
+     "block_services": ["discord"]},
     {"id": "night", "name": "Night", "says": "Nothing opens.", "color": "#1d2b53", "picture": "moon", "only": []}]}
 failures = 0
 FIRST_ROUND = 4  # seconds from a start until the app has logged in to AdGuard and repaired it
@@ -185,6 +184,17 @@ def run(server: agh.TestAGH, app: App) -> None:
     check("right password accepted", app.call("/api/login", {"password": PASSWORD})[0] == 200)
     check("a huge request is refused", app.call("/api/login", {"password": "x" * 600_000})[0] == 413)
     check("nobody can send a device list", app.call("/router/devices", {}, OUTSIDE)[0] == 404)
+    for _ in range(3):
+        app.call("/api/login", None, headers={})
+        with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", app.port), timeout=5) as raw:
+            raw.sendall(b"POST /api/login HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n" + b"[" * 1000)
+            raw.recv(100)
+    check("JSON within JSON within JSON does no harm", app.proc.poll() is None and app.call("/api/state")[0] == 200)
+    with socket.create_connection(("127.0.0.1", app.port), timeout=5) as raw:
+        raw.sendall(b"GET /setup HTTP/1.1\r\nX: " + b"x" * 5000)
+        check("nor does a header that does not end", b" 431 " in raw.recv(100))
+    for path in ("/api/login", "/api/claim", "/api/library/restore"):
+        check(f"nobody can send much to {path} without logging in", app.call(path, {"x": "y" * 2000}, headers={"Cookie": ""})[0] in (401, 413))
     check("files outside static/ are not served", app.call("/../server.py")[0] == 404)
     for _ in range(8):
         app.call("/api/login", {"password": "guess"}, "127.0.1.99")
@@ -486,7 +496,9 @@ def online(server: agh.TestAGH, app: App) -> None:
     app.state.chmod(0o500)
     status, said = change({"mac": ipad, "mode": "off"})
     app.state.chmod(0o700)
-    check("nor when it cannot be saved", status == 500 and shut() == ([], None) and device(ipad)["internet"]["mode"] == "on", (status, said, shut()))
+    check("with full storage it can be switched all the same, and the page says what that means", status == 200 and shut() == ([ipad], None)
+          and any("lost when the router restarts" in p for p in said["problems"]), (status, said, shut()))
+    check("and back", change({"mac": ipad, "mode": "on"})[0] == 200 and shut() == ([], None))
 
     print("Its timers and schedules")
     now = change({"mac": ipad, "mode": "off", "until": time.time() + 3})[1]["devices"][0]["internet"]
@@ -530,15 +542,15 @@ def online(server: agh.TestAGH, app: App) -> None:
     app.table.unlink()
     time.sleep(server_app.COUNT_SECONDS + 2)
     check("a table that was taken out comes back", shut() == ([ipad], None))
-    app.stop()
-    old = json.loads((app.state / "state.json").read_text())
-    for entry in (*old["devices"], old["others"]):
-        del entry["internet"]
-    del old["internet_schedule"]
-    (app.state / "state.json").write_text(json.dumps(old))
-    app.start()
-    time.sleep(FIRST_ROUND)
-    check("devices from an earlier version have the internet", shut() == ([], None) and device(ipad)["internet"]["mode"] == "on", app.call("/api/state")[1]["problems"])
+    state, modes = app.state / "state.json", lambda: [(d["name"], d["mode"]) for d in app.call("/api/state")[1]["devices"]]
+    for what, harm in (("gone, as the power may leave it", state.unlink), ("empty", lambda: state.write_text(""))):
+        before = modes()
+        app.stop()
+        harm()
+        app.start()
+        time.sleep(FIRST_ROUND)
+        said = [p for p in app.call("/api/state")[1]["problems"] if "is damaged" in p]
+        check(f"with its file {what}, it has the one before", modes() == before and bool(said) == (what == "empty"), (modes(), said))
 
     print("What the devices did")
     use = lambda mac: app.call("/api/traffic?" + f"who={mac}&tier=minute")[1]
@@ -727,6 +739,7 @@ def trouble(server: agh.TestAGH, app: App) -> None:
 
     app.stop()
     state.unlink()
+    state.with_suffix(".old").unlink()
     app.cookie = ""
     app.start()
     app.call("/api/login", {"password": PASSWORD})
@@ -1294,37 +1307,37 @@ def other_profiles(server: agh.TestAGH, app: App) -> None:
     state = app.call("/api/state")[1]
     check("the app shows them", [p["id"] for p in state["profiles"]] == ["homework", "teen", "strict", "night"], state)
     check("a device whose profile is gone gets the default", {d["mode"] for d in state["devices"]} == {"homework"}, state["devices"])
-    names = (SCHOOL, "school.example", "en.wikipedia.org", GAME, "discord.com", "tiktok.com", "reddit.com", AD, "www.google.com")
+    names = (SCHOOL, "iew.com", "en.wikipedia.org", GAME, "discord.com", "tiktok.com", "reddit.com", AD, "www.google.com")
     mac, ip = LAPTOP
     b, o = "blocked", "open"
-    for profile, want in {"homework": (b, o, o, b, b, b, b, b, b), "teen": (o, o, o, b, b, b, b, b, o),
-                          "strict": (o, o, b, o, o, b, b, b, "safe"), "night": (b,) * 9}.items():
+    for profile, want in {"homework": (b, o, o, b, b, b, b, b, b), "teen": (o, o, o, o, b, b, b, b, o),
+                          "strict": (o, o, o, o, b, b, b, b, "safe"), "night": (b,) * 9}.items():
         app.call("/api/modes", {"changes": [{"mac": mac, "mode": profile}]})
         got = tuple(answer(server, name, ip) for name in names)
         check(f"the laptop: {profile}", got == want, dict(zip(names, got, strict=True)))
     rules = server.api("filtering/status")["user_rules"]
-    server.api("filtering/set_rules", {"rules": [*rules, "@@||games.example^", "@@||discord.com^", "@@||reddit.com^"]})
+    server.api("filtering/set_rules", {"rules": [*rules, "@@||discord.com^", "@@||reddit.com^"]})
     app.call("/api/modes", {"changes": [{"mac": mac, "mode": "teen"}]})
     until = time.monotonic() + 5
     while answer(server, "reddit.com", ip) != o and time.monotonic() < until:
         time.sleep(0.1)
-    got = [answer(server, name, ip) for name in ("reddit.com", GAME, "discord.com", "mask.icloud.com")]
-    check("an allow rule does not open what a profile blocks", got == [o, b, b, b], got)
+    got = [answer(server, name, ip) for name in ("reddit.com", "discord.com", "mask.icloud.com")]
+    check("an allow rule does not open what a profile blocks", got == [o, b, b], got)
     server.api("filtering/set_rules", {"rules": rules})
     app.call("/api/modes", {"changes": [{"mac": mac, "mode": "night"}]})
     tags = {c["name"]: c["tags"] for c in server.api("clients")["clients"]}
     changed = json.loads(json.dumps(OTHER_PROFILES))
     changed["profiles"].insert(1, changed["profiles"].pop())  # another order
-    changed["profiles"][0]["only"][1]["domains"] = ["other.example"]
+    changed["profiles"][0]["only"][1] = "google-search"
     changed["profiles"][2]["block_services"] = ["nonsense"]
     use_profiles(app, changed)
     check("an edited list works after a restart",
-          (answer(server, "other.example", PHONE[1]), answer(server, "school.example", PHONE[1])) == (o, b))
+          (answer(server, "www.google.com", PHONE[1]), answer(server, "iew.com", PHONE[1])) == ("safe", b))
     check("each profile keeps its tag", tags == {c["name"]: c["tags"] for c in server.api("clients")["clients"]}, tags)
     check("a service AdGuard does not know is reported", "nonsense" in str(app.call("/api/state")[1]["problems"]))
     app.profiles.write_text('{"default": "homework", "profiles": [}')
     app.stop()
-    failed = subprocess.run(["/usr/bin/python3", "-B", str(APP), "check"], check=False, env={"PROFILES": str(app.profiles)},
+    failed = subprocess.run(["/usr/bin/python3", "-B", str(APP), "check"], check=False, env=app.env(),
                             capture_output=True, text=True)
     check("a broken file is refused with its place", failed.returncode == 1 and "line 1 column" in failed.stderr, failed.stderr)
     use_profiles(app, OTHER_PROFILES)
@@ -1690,6 +1703,7 @@ def other_shots(app: App, folder: Path) -> None:
         page.wait_for_timeout(300)
         page.screenshot(path=folder / "other-plan.png")
         page.click("[data-close]")
+        page.click("#toast button")
         page.click("#leave-one")
         page.wait_for_selector("#home:not([hidden])")
         page.click("#to-library")
@@ -1879,6 +1893,8 @@ def library_shots(app: App, folder: Path, page: object, shot: object) -> None:
           and page.locator(".zone.on.tint").count() > 0)
     shot("small-plan-many-profiles")
     page.click("[data-close]")
+    check("a schedule that is not saved does not go unasked", "not saved" in page.inner_text("#toast") and page.locator("#sheet[open]").count() == 1)
+    page.click("#toast button")
     page.click("#leave-one")
     page.wait_for_selector("#home:not([hidden])")
     page.evaluate("scrollTo(0, 0)")

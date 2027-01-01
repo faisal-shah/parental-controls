@@ -46,13 +46,10 @@ becomes one of your own, with the domains it had. A message says so.
 
 ## Changing the built-in ones
 
-1. Fork this repo and edit `profiles.json`, or keep a copy elsewhere and point
-   `profiles` in `/etc/config/adguard-profiles` at it. The copy must be readable by everyone
-   on the router, because the app does not run as root.
-2. `python3 app/server.py check` finds mistakes and says where they are.
-3. Push it, and update in the app: *Version*, at the foot of the page. With a
-   copy elsewhere, `service adguard-profiles check` and then `service adguard-profiles restart` on the
-   router.
+1. Edit `profiles.json` in this repo or a fork of it. `cd app && python3 -c 'import profiles; profiles.Profiles.load()'`
+   says where a mistake is, or nothing.
+2. Make a release, and update in the app: *Version*, at the foot of the page. A version
+   with a mistake in it is not installed, and the page says what is wrong.
 
 The app writes the rules into AdGuard. Nothing is pasted or set up there per
 profile.
@@ -64,7 +61,7 @@ differs, or the two lists have to be kept the same by hand.
 An allow rule on AdGuard's pages does not open a site under a profile with `only`,
 unless it has `$important`, as those that AdGuard's *Unblock* button writes. Its
 DNS allowlists do too, and so does a DNS rewrite, for its name. The app names them
-where it shows what a profile does. The same goes for a site in `block_sites` or `block_services`.
+where it shows what a profile does. The same goes for what is in `block_services`.
 
 ## A profile in `profiles.json`
 
@@ -75,7 +72,7 @@ where it shows what a profile does. The same goes for a site in `block_sites` or
   "says": "The school's sites and Wikipedia.",
   "color": "#5b3fa8",
   "picture": "book",
-  "only": ["wikipedia", {"name": "My school", "domains": ["school.example"]}]
+  "only": ["wikipedia", "khanacademy"]
 }
 ```
 
@@ -90,16 +87,11 @@ What it does. Everything left out follows AdGuard's own settings:
 
 | Setting | Meaning |
 |---|---|
-| `only` | Only these open. Each is a folder in `sites/`, or a name with its domains. `[]` means nothing opens |
-| `block_sites` | Domains blocked in this profile, besides what AdGuard blocks |
-| `block_services` | The same for [AdGuard's services](https://github.com/AdguardTeam/HostlistsRegistry/tree/main/services), such as `tiktok` |
-| `lists` | `false`: AdGuard's block lists and custom rules do not apply |
-| `services` | `false`: the services blocked in AdGuard are open |
-| `adult`, `malware`, `safe_search` | `true` or `false`: on or off, whatever AdGuard is set to |
+| `only` | Only these open, each a folder in `sites/`. `[]` means nothing opens |
+| `block_services` | Blocked in this profile, besides what AdGuard blocks: [AdGuard's services](https://github.com/AdguardTeam/HostlistsRegistry/tree/main/services), such as `tiktok` |
+| `layer` | What is not as in AdGuard: `{"lists": false}` leaves out all that AdGuard does. Or some of `services`, for the services blocked there, `false`; and `adult`, `malware` and `safe_search`, `true` or `false` |
 
-A domain includes its subdomains. `lists: false` together with `only`,
-`block_sites` or `block_services` needs `services`, `adult`, `malware` and
-`safe_search` to be `false` too: AdGuard cannot leave out its lists alone then.
+This is also how the app keeps your own profiles, which can have `blocks` too: services of your own.
 
 `default`, beside `profiles`, is the profile of a device nobody has set up, until
 it is switched in the app. It is also what a device gets when its profile is

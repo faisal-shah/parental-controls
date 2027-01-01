@@ -23,11 +23,7 @@
       "says": "AdGuard's filters are off for this device.",
       "color": "#ff8767",
       "picture": "door",
-      "lists": false,
-      "services": false,
-      "adult": false,
-      "malware": false,
-      "safe_search": false
+      "layer": {"lists": false}
     }
   ]
 }

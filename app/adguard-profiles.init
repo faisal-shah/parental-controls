@@ -13,7 +13,7 @@ EXTRA_HELP="	check	Look at the settings and the profiles
 version=$(readlink -f "${APP_VERSION:-/opt/adguard-profiles/current}")
 
 with_settings() { # with_settings COMMAND...: run it with NAME=value for each setting
-	local adguard_url adguard_user adguard_password password port profiles network lan device offloading
+	local adguard_url adguard_user adguard_password password port network lan device offloading
 	. /lib/functions/network.sh
 	config_load adguard-profiles
 	config_get adguard_url main adguard_url http://127.0.0.1:3000
@@ -21,12 +21,11 @@ with_settings() { # with_settings COMMAND...: run it with NAME=value for each se
 	config_get adguard_password main adguard_password
 	config_get password main password
 	config_get port main port 8080
-	config_get profiles main profiles
 	config_get network main network lan
 	network_get_subnet lan "$network" && network_get_device device "$network" || return 1
 	offloading=$(uci -q get 'firewall.@defaults[0].flow_offloading')
 	"$@" ADGUARD_URL="$adguard_url" ADGUARD_USER="$adguard_user" ADGUARD_PASSWORD="$adguard_password" \
-		APP_PASSWORD="$password" APP_PORT="$port" PROFILES="$profiles" LAN="$lan" LAN_DEVICE="$device" OFFLOADING="$offloading"
+		APP_PASSWORD="$password" APP_PORT="$port" LAN="$lan" LAN_DEVICE="$device" OFFLOADING="$offloading"
 }
 
 server() { # server ACTION NAME=value...
@@ -69,13 +68,15 @@ service_triggers() {
 }
 
 check() {
-	with_settings server check-settings
+	with_settings server check
 }
 
 password() {
 	stop
-	with_settings server forget-password || return 1
+	with_settings server forget-password
+	local failed=$?
 	start
+	[ "$failed" = 0 ] || return 1
 	echo "The app's password is the one in /etc/config/adguard-profiles: uci get adguard-profiles.main.password"
 }
 

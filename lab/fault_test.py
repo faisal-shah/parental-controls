@@ -21,9 +21,11 @@ It runs the app's own logic in this process, against a private AdGuard Home:
 from __future__ import annotations
 
 import contextlib
+import http.server
 import ipaddress
 import itertools
 import json
+import os
 import random
 import re
 import sys
@@ -180,7 +182,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
     offline = lambda *macs, **more: lambda m: m.set_modes([{"mac": mac, "mode": "off", **more} for mac in macs], "internet")
     night = [{"at": 720 + 60, "mode": "off"}, {"at": 720 + 120, "mode": None}]
     curfew = lambda mac="all": lambda m: m.set_schedule({"track": "internet", "mac": mac, "changes": night, "follows": True})
-    nothing = dict.fromkeys(library.LAYER, False)
+    nothing = dict.fromkeys(profiles.FOLLOWS, False)
     service = lambda *domains, key=None: lambda m: m.put_service({"kind": "allowed", "id": key, "name": "School", "domains": domains})
     profile = lambda layer, key=None: lambda m: m.put_profile({
         "id": key, "name": "Homework", "color": "#2f6fdb", "picture": None, "only": ["wikipedia", "own-1"], "blocks": [],
@@ -258,7 +260,7 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
         foreign = {"Old"} if "clashes" in what else set()
         for name in foreign:
             test.api("clients/add", OTHER | {"name": name, "ids": [PHONE, "02:aa:aa:aa:aa:aa"]})
-        for name in ("state.json", "history.jsonl"):
+        for name in ("state.json", "state.old", "history.jsonl"):
             (folder / name).unlink(missing_ok=True)
         Kernel.table = ""
         adguard = Broken(config(test, folder))
@@ -430,6 +432,95 @@ def interruptions(test: agh.TestAGH, folder: Path) -> None:
     check("the rules are put back", contents(modes) == right)
     held = [r for r in json.loads(right)[1] if "denyallow=" in r]
     check("Study's rule is among them", len(held) >= 1 and all("khanacademy.org" in r and "ctag=" in r for r in held), held)
+    test.api("filtering/set_rules", {"rules": [r for r in json.loads(right)[1] if not r.startswith("!")]})
+    modes.tick(full=True)
+    check("also if only the lines around them are gone", contents(modes) == right, contents(modes)[:900])
+
+    mine = ["||game.example^$ctag=user_child", "! about user_child", "@@||fine.example^"]
+    test.api("filtering/set_rules", {"rules": [mine[0], *json.loads(right)[1], *mine[1:]]})
+    modes.tick(full=True)
+    now = test.api("filtering/status")["user_rules"]
+    check("a person's own rules stay, whatever they say", [r for r in now if r in mine] == mine and len(now) == len(json.loads(right)[1]) + 3, now)
+    test.api("filtering/set_rules", {"rules": json.loads(right)[1]})
+
+    print("A file cannot be read")
+    for name in ("state.json", "history.jsonl"):
+        modes, _, _ = start("", [curfew(), plan])
+        modes.save({})
+        modes.history.add([("x", "y", "z")])
+        file = modes.config.state_file.with_name(name)
+        file.chmod(0)
+        modes = server.Modes(modes.config, modes.adguard, catalog)
+        check(f"{name}: the app starts, with the devices", len(modes.state["devices"]) == 2 and bool(modes.state["note"]) == (name == "state.json"), modes.state["note"])
+        modes.history.add([("x", "after", "z")])
+        modes.write(modes.state)
+        check(f"{name}: and can write it again", server.Modes(modes.config, modes.adguard, catalog).history.entries[-1]["what"] == "after")
+        file.chmod(0o600)
+
+    print("The clock is years ahead for a while")
+    modes, _, _ = start("", [curfew(), plan])
+    clock[0] += 5 * 365 * 86400
+    later(modes, 61)
+    modes.set_modes([{"mac": LAPTOP, "mode": "adguard-off", "minutes": 90}])
+    ahead = [(d["mode"], d["internet"]["mode"]) for d in modes.state["devices"]]
+    clock[0] -= 5 * 365 * 86400
+    modes.tick(full=False)
+    check("periods began by it, and a timer", ahead == [("study", "off"), ("adguard-off", "off")], ahead)
+    check("the timer ends when it should", abs(modes.device(LAPTOP)["until"] - clock[0] - 90 * 60) < 3, modes.device(LAPTOP)["until"] - clock[0])
+    later(modes, 60)
+    check("with the right time, the period ends at its end", (modes.device(IPAD)["mode"], modes.device(IPAD)["internet"]["mode"]) == ("study", "on"), modes.device(IPAD))
+
+    modes, _, _ = start("", [curfew(), plan])
+    clock[0] += 5 * 365 * 86400
+    later(modes, 61)
+    modes.set_modes([{"mac": LAPTOP, "mode": "adguard-off", "minutes": 90}])
+    modes.state["note"] = {"text": "Something to read", "until": int(clock[0]) + 86400}
+    modes.save({})
+    clock[0] -= 5 * 365 * 86400 + 30 * 86400
+    modes = server.Modes(modes.config, modes.adguard, catalog)
+    move(modes, **HOSTS)
+    modes.tick(full=False)
+    clock[0] += 30 * 86400
+    modes.tick(full=True)
+    check("the router restarts meanwhile, with a clock that is behind, and gets the right time", abs(modes.device(LAPTOP)["until"] - clock[0] - 90 * 60) < 3
+          and all(server.plan_of(d, t)["since"] <= clock[0] for d in modes.entries() for t in server.TRACKS), modes.device(LAPTOP))
+    check("a message from before is still to be read", "Something to read" in modes.problems.values() or modes.state["note"]["until"] > clock[0], modes.problems)
+
+    print("The night in which the clock skips an hour")
+    zone = os.environ.get("TZ")
+    os.environ["TZ"] = "America/Chicago"
+    time.tzset()
+    for night in ([(135, "off"), (180, "on")], [(105, "off"), (150, "on")]):
+        at = time.mktime((2027, 3, 14, 5, 0, 0, 0, 0, -1))
+        check(f"the last of two changes counts: {night}", server.around([{"at": a, "mode": m} for a, m in night], at)[0][1] == "on")
+    os.environ.pop("TZ") if zone is None else os.environ.update(TZ=zone)
+    time.tzset()
+
+    print("The storage is full")
+    modes, _, _ = start("", [])
+    write = modes.write
+    modes.write = lambda _: (_ for _ in ()).throw(OSError(28, "No space left on device"))
+    offline(IPAD)(modes)
+    check("the internet can be switched", Kernel.holds()[0] == [IPAD] and "No space" in modes.problems["disk"], modes.problems)
+    modes.set_modes([{"mac": IPAD, "mode": "on"}], "internet")
+    check("and back", Kernel.holds()[0] == [])
+    offline(IPAD)(modes)
+    modes.write = write
+    modes.tick(full=True)
+    check("with room again, it is saved", "disk" not in modes.problems and server.Modes(modes.config, modes.adguard, catalog).device(IPAD)["internet"]["mode"] == "off")
+    test.query("mine.example")
+    filled, usage = len(test.querylog()), server.shutil.disk_usage
+    server.shutil.disk_usage = lambda _: usage(folder)._replace(free=server.ROOM - 1)
+    modes.tick(full=True)
+    modes.tick(full=True)
+    modes.emptied -= 3601
+    test.query("mine.example")
+    modes.tick(full=True)
+    check("not again an hour later, if that did not help", len(test.querylog()) > 0)
+    test.api("querylog_clear", {})
+    server.shutil.disk_usage = usage
+    check("before that, AdGuard's log is emptied", filled and not test.querylog(), filled)
+    check("once, and the history says so", ["storage" in e["what"] for e in modes.history.entries].count(True) == 1, modes.history.entries[-3:])
 
 
 def days(seed: int) -> None:
@@ -505,6 +596,19 @@ def days(seed: int) -> None:
     check("16,000 steps: outside a period, the profile or internet last chosen outside one", not bad, bad)
 
 
+class Stranger(http.server.BaseHTTPRequestHandler):
+    answer = b""
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.answer) or 100))
+        self.end_headers()
+        self.wfile.write(self.answer)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
 def login(test: agh.TestAGH, folder: Path) -> None:
     print("The app's session in AdGuard")
     adguard = server.AdGuard(config(test, folder))
@@ -522,6 +626,16 @@ def login(test: agh.TestAGH, folder: Path) -> None:
     except server.UserError as exc:
         said = str(exc)
     check("an AdGuard that does not run is said, with its address", said == f"AdGuard at {adguard.url} is not running", said)
+    with http.server.HTTPServer(("127.0.0.1", port), Stranger) as stranger:
+        threading.Thread(target=stranger.serve_forever, daemon=True).start()
+        for answer, want in ((b"<html>Setup", "its setup is not finished"), (b"", "cannot be reached")):
+            Stranger.answer = answer
+            try:
+                said = adguard.call("status")
+            except server.UserError as exc:
+                said = str(exc)
+            check(f"so is {answer.decode() or 'one that ends while it answers'}", want in str(said), said)
+        stranger.shutdown()
     adguard.url = f"http://127.0.0.1:{test.http_port}"
     adguard.session, adguard.login["password"] = "", "wrong"
     try:

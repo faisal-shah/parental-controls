@@ -27,7 +27,7 @@ function dayName(when) {
     : when.toLocaleDateString([], {weekday: "long", month: "long", day: "numeric"});
 }
 
-const entryRow = e => `<li><time>${dayTime(new Date(e.at * 1000).getHours() * 60 + new Date(e.at * 1000).getMinutes())}</time>
+const entryRow = e => `<li><time>${timeOf(e.at)}</time>
   <div><b>${esc(names(e.about))}</b><p>${withTimes(e.what)}</p><small>${esc(e.by)}</small></div></li>`;
 
 function drawHistory() {

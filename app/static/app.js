@@ -1,11 +1,11 @@
 "use strict";
-// The parent's page. Talks to server.py; the demo replaces window.modesApi.
+// The parent's page. Talks to server.py.
 
 const $ = id => document.getElementById(id);
 const BACK = '<svg class="x" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>';
 const X = '<svg class="x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 const CLOCK = '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 8.5V13l3 2M9 2.5h6"/></svg>';
-let state = null, open = null, toastTimer = 0, drawn = "";
+let state = null, open = null, toastTimer = 0, drawn = "", version = null, apart = 0;  // of the app that this page came with; and minutes between its clock and this one
 
 // A device's mode is the id of its profile.
 const profileOf = id => state.profiles.find(p => p.id === id);
@@ -22,7 +22,7 @@ const TRACKS = {
     other: m => m === "on" ? "off" : "on", plan: d => d.internet, house: () => state.internet_schedule},
 };
 
-const send = window.modesApi || (async (path, body, seconds = 20) => {
+async function send(path, body, seconds = 20) {
   let reply;
   try {
     reply = await fetch(`/api/${path}`, {signal: AbortSignal.timeout(seconds * 1000), ...body && {
@@ -31,10 +31,11 @@ const send = window.modesApi || (async (path, body, seconds = 20) => {
     throw Object.assign(new Error(error.name === "TimeoutError" ? `The app did not answer within ${seconds} seconds. Its machine may be busy.`
       : "Cannot reach the app. Check that this device is on the home Wi-Fi. If it is, the app's machine may be off or starting."), {status: 0});
   }
-  const data = await reply.json().catch(() => ({error: `The app sent something unexpected (${reply.status}). Open this page again.`}));
-  if (!reply.ok) throw Object.assign(new Error(data.error), {status: reply.status});
+  const data = await reply.json().catch(() => null);
+  if (!reply.ok) throw Object.assign(new Error(data?.error || `The app sent something unexpected (${reply.status}). Open this page again.`), {status: reply.status});
+  if (!data) throw Object.assign(new Error("The app's answer did not arrive whole. Look whether it did it, or try again."), {status: 0});
   return data;
-});
+}
 
 // A button whose tap asks the app for something shows its new state at once and that
 // it is at work until the answer is there, and ignores more taps.
@@ -81,7 +82,7 @@ async function api(path, body) {
     button.removeAttribute("aria-busy");
     if (list) {
       button.disabled = false;
-      if (document.activeElement === document.body) button.focus({preventScroll: true});  // which disabling took away
+      if (document.activeElement === document.body) refocus(button);  // which disabling took away
     }
   }
 }
@@ -98,7 +99,7 @@ function route() {
   if (!state) return;
   const to = page(), boxes = [$("home"), ...Object.values(PAGES).map(p => p.box)], shown = to ? to.box : $("home");
   if (!shown.hidden && location.hash === shownAt) return;
-  if (open?.dirty?.()) {  // the phone's Back, with something not saved
+  if ($("sheet").open && open?.dirty?.()) {  // the phone's Back, with something not saved. `open` itself goes a moment after the sheet
     history.forward();
     return leave();
   }
@@ -137,7 +138,6 @@ const bytes = n => amount(n, ["bytes", "kB", "MB", "GB", "TB"]);
 const speed = n => amount(8 * n, ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]);
 const dayTime = minutes => new Date(2000, 0, 1, 0, minutes).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
 const nowMinutes = () => new Date().getHours() * 60 + new Date().getMinutes();
-// The main page
 
 // Choosing a profile, from the list that the phone or browser shows for it: there may be
 // many. `blank` stands for none of them, and can be chosen only if it is `free`.
@@ -152,6 +152,8 @@ const SHOWS_OPEN = CSS.supports("selector(select:open)");
 const choosing = () => reading && (!SHOWS_OPEN || Boolean(document.querySelector("select:open")));
 document.addEventListener("focusin", e => { reading = e.target.matches("select[data-set]"); });
 document.addEventListener("focusout", () => { reading = false; });
+// What had the focus gets it again. No person opens the list by this.
+const refocus = el => { el?.focus({preventScroll: true}); reading = false; };
 document.addEventListener("change", e => {
   if (!e.target.matches("select[data-set]")) return;
   reading = false;
@@ -214,15 +216,15 @@ const toggle = (id, on, text, more = "", extra = "") => `<button class="toggle" 
 
 function protectionText({on, until}) {
   if (on) return "For every device";
-  return until ? `Off for every device until ${dayTime(new Date(until * 1000).getHours() * 60 + new Date(until * 1000).getMinutes())}` : "Off for every device";
+  return until ? `Off for every device until ${timeOf(until)}` : "Off for every device";
 }
 
 function draw() {
   const {devices, others, strangers} = state, problems = [...state.problems];
-  const apart = Math.abs(state.clock - nowMinutes());
   if (Math.min(apart, 1440 - apart) > 10)
     problems.push(`The app's clock says ${dayTime(state.clock)} and this device says ${dayTime(nowMinutes())}. Schedules follow the app's clock.`);
-  const key = JSON.stringify([state.installed, state.profiles, devices, others, strangers, problems, state.schedules_on, state.protection?.on, state.protection?.until && Math.floor(state.protection.until / 60), Math.floor(nowMinutes() / 10)]);
+  const seen = d => ({...d, use: bytes(d.use.today)});  // the speed changes all the time, and is not on this page
+  const key = JSON.stringify([state.installed, state.profiles, devices.map(seen), seen(others), strangers, problems, state.schedules_on, state.protection?.on, state.protection?.until && Math.floor(state.protection.until / 60), Math.floor(nowMinutes() / 10)]);
   if (key === drawn || choosing()) return;
   drawn = key;
   const focus = document.activeElement?.id;
@@ -243,14 +245,16 @@ function draw() {
   $("to-router").href = `http://${location.hostname}/`;
   $("about").hidden = !installed;
   if (installed) $("about").innerHTML = `Version ${installed.number}${installed.newer ? ". <b>Update available</b>" : ""}`;
-  if (focus && document.activeElement === document.body) $(focus)?.focus({preventScroll: true});
+  if (focus && document.activeElement === document.body) refocus($(focus));
 }
 
 function show(next) {
   // The app was updated: open the page again, unless something is being edited.
-  if (state && next.version !== state.version && !open && !choosing()) return location.reload();
+  version ??= next.version;
+  if (next.version !== version && !open && !choosing()) return location.reload();
+  if (next !== state) apart = Math.abs(next.clock - nowMinutes());
   const first = !state;
-  state = {...next, version: state?.version || next.version};
+  state = next;
   $("loading").hidden = true;
   $("login").hidden = true;
   $("app").hidden = false;
@@ -282,19 +286,24 @@ function failed(error, again) {
 }
 
 let acts = 0;  // a refresh that was asked for before an action is out of date after it
+let closings = 0, late = false;  // an answer that comes late must not close a sheet that was opened since
 
 async function act(path, body, done) {
+  const before = closings;
   acts++;
   try {
     const now = await api(path, body);
     acts++;
     show(now);
+    late = closings !== before;
     done?.();
     return true;
   } catch (error) {
     if (state) show(state);  // with what others brought in the meantime
     failed(error, () => act(path, body, done));
     return false;
+  } finally {
+    late = false;
   }
 }
 
@@ -355,8 +364,8 @@ function sheet(title, html, extra = {}) {
   }
   $("sheet").scrollTop = 0;
 }
-const closeSheet = () => $("sheet").close();
-$("sheet").addEventListener("close", () => { document.body.append($("toast")); const was = open; open = null; was?.closed?.(); });
+const closeSheet = () => { if (!late) $("sheet").close(); };
+$("sheet").addEventListener("close", () => { closings++; document.body.append($("toast")); const was = open; open = null; was?.closed?.(); });
 function leave() {
   if (!open?.dirty?.()) return closeSheet();
   toast("This is not saved yet", "Discard it", closeSheet);
@@ -395,6 +404,7 @@ function timerSheet(device, track = "profile") {
   let mode = online && !now.until ? other(now.mode) : now.mode, minutes = null, at = null, open = false, then = now.then || other(mode);
   const picks = [[30, "30 min"], [60, "1 hour"], [120, "2 hours"], [180, "3 hours"]];
   const render = () => {
+    const top = $("sheet").scrollTop;
     sheet(`${name(mode)} for a while`, `<p>A timer for ${esc(device.name)}, just this once. It does not change the schedule.</p>
       ${online ? `<div class="pick" style="--n:2" role="group" aria-label="What for a while">${ids().map(m =>
         `<button data-way="${m}" class="${m === mode ? "on" : ""}" aria-pressed="${m === mode}">${m === "off" ? "Off, then on" : "On, then off"}</button>`).join("")}</div>` : ""}
@@ -405,6 +415,7 @@ function timerSheet(device, track = "profile") {
       ${now.day.length ? '<p class="soft">If a scheduled change comes first, it ends the timer.</p>' : ""}
       <div class="actions"><button class="main" id="start">Start the timer</button>
         ${now.until ? '<button class="plain" id="forever">Remove the timer</button>' : ""}</div>`);
+    $("sheet").scrollTop = top;
     $("sheet-body").querySelectorAll("[data-m]").forEach(b => { b.onclick = () => { minutes = +b.dataset.m; at = null; open = false; render(); }; });
     $("sheet-body").querySelectorAll("[data-way]").forEach(b => { b.onclick = () => { mode = b.dataset.way; then = other(mode); render(); }; });
     if ($("then")) $("then").onchange = e => { then = e.target.value; };
@@ -552,7 +563,7 @@ document.addEventListener("click", e => {
   else if (b.id === "to-history") goTo("history");
   else if (b.id === "about") updateSheet();
   else if (b.id === "change-password") passwordSheet();
-  else if (b.id === "log-out") api("logout", {}).catch(() => {}).then(askLogin);
+  else if (b.id === "log-out") api("logout", {}).then(askLogin, failed);
 });
 
 // The schedule of one device, of Everything else, or of all your devices
@@ -615,12 +626,13 @@ function planSheet(mac, track = "profile") {
       ${z.mode ? "" : `<p class="soft">${underneath.length ? `At this time ${esc(device.name)} does what the house ${what} says. That is: ${houseSays}. It is the paler colour in the bar.` : `Nothing is scheduled at this time. ${online ? "The internet goes back to how it was before." : "The device goes back to the profile it had before."}`}</p>`}`;
   }
 
+  const now = () => JSON.stringify([follows, changes]), before = now();
   sheet(shared ? `House ${what}` : `${online ? "Internet schedule" : "Schedule"} for ${device.name}`, `${shared ? "" : toggle("follow", follows, mac === "others" ? "Use this schedule" : "Use schedules")}
     <div class="bar24"></div><div class="zone-edit"></div>
     <button class="plain" id="more">Add a period</button>
     <p class="soft">${online ? "The internet" : "The profile"} switches once, when a period starts or ends. If you switch by hand, that stays until the next one.
       ${shared ? "This is for all the devices you have set up. A period set on one device comes first. Everything else has its own schedule." : ""}</p>
-    <div class="keep"><button class="main" id="save-plan">Save</button></div>`);
+    <div class="keep"><button class="main" id="save-plan">Save</button></div>`, {dirty: () => now() !== before});
   render();
 
   const bar = body.querySelector(".bar24"), ends = () => bar.querySelector(".track").getBoundingClientRect();
@@ -761,7 +773,7 @@ const explained = facts => !facts.protection ? `AdGuard's protection is off. Unt
 // The app's own version, updates, and the way back
 
 async function updateSheet() {
-  let now, timer = 0;
+  let now, timer = 0, gone = false;
   try {
     now = (await api("updates")).updates;
   } catch (error) {
@@ -789,7 +801,7 @@ async function updateSheet() {
       <p class="soft">The app looks for updates only when you open this, and installs one only when you tap it.</p>
       ${earlier.length ? `<h3>Go back to an earlier version</h3><p class="soft">It brings back that version's profiles too. Your devices and schedules stay, but one that uses a profile that version does not have goes to its default.</p>
         <ul class="rows">${earlier.map(c => row(c, `<button class="plain" data-to="${c.hash}" data-back>Go back</button>`)).join("")}</ul>` : ""}`,
-      {closed: () => clearTimeout(timer)});
+      {closed: () => { gone = true; clearTimeout(timer); }});
     $("sheet").scrollTop = top;
     const body = $("sheet-body");
     body.querySelectorAll("[data-to], #check").forEach(b => { b.disabled = busy; });
@@ -800,6 +812,7 @@ async function updateSheet() {
     $("check").onclick = () => ask({do: "check"});
   };
   const take = next => {
+    if (gone) return;
     if (next.installed.hash !== start) {  // the page may be new too
       sessionStorage.setItem("said", next.result?.text || "");
       return location.reload();
@@ -814,7 +827,7 @@ async function updateSheet() {
     try {
       take((await api("updates")).updates);
     } catch {
-      timer = setTimeout(watch, 1000);  // it is restarting
+      if (!gone) timer = setTimeout(watch, 1000);  // it is restarting
     }
   };
   const ask = async request => {
@@ -845,7 +858,9 @@ $("login").onsubmit = async e => {
   try {
     await api("login", {password: $("password").value});
     $("password").value = "";
-    show(await api("state"));
+    $("login").hidden = true;
+    $("loading").hidden = false;
+    refresh();
   } catch (error) {
     $("login-error").textContent = error.message;
   }

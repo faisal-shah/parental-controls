@@ -41,7 +41,6 @@ and settings are called `adguard-profiles`. Settings are in `/etc/config/adguard
 | `adguard_url` | `http://127.0.0.1:3000` if left out |
 | `port` | 8080 |
 | `network` | `lan`: the OpenWrt network whose devices are filtered |
-| `profiles` | Your own `profiles.json`, for example `/opt/adguard-profiles/profiles.json`; the version's own if left out |
 | `repository` | Where updates come from: `faisal-shah/parental-controls` |
 | `previews` | `1` to be offered releases too that GitHub marks as pre-release |
 
@@ -92,8 +91,7 @@ sequenceDiagram
 - **Each version has its own folder** in `/opt/adguard-profiles/versions/`. An update cut short
   by a power failure is undone when the router starts.
 - **Going back** also brings back that version's `profiles.json`. Devices and
-  schedules stay, and so do your own profiles and services. A version from before those
-  existed keeps them but cannot use them: it puts devices on them on the default profile.
+  schedules stay, and so do your own profiles and services.
 - Whoever can make a release there can write code that runs as root on this router
   once it is installed. Protect that account, or follow a fork: `repository`.
 
@@ -236,7 +234,11 @@ minute.
 
 ## State and security
 
-- State is one file, `/opt/adguard-profiles/state/state.json`, written only when something changes.
+- State is one file, `/opt/adguard-profiles/state/state.json`, written only when something changes. The one before
+  it stays as `state.old`, and serves if the other is damaged; the page then says so.
+- With less than 10 MB of storage left, the app empties AdGuard's query log: in a full storage no change could be
+  kept. The history says when. With storage full all the same, the internet can still be switched.
+- If the router's clock was ahead for a while, timers and schedules set by it are moved to the right time.
 - The page is plain HTTP, for a home network. Do not expose it to the internet.
 - The app runs as a user without rights. It cannot update itself, only ask
   `updater.py`, which takes nothing but a version from its own list.

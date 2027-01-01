@@ -25,8 +25,8 @@ function drawOne() {
         : `<div class="pick" style="--n:3" role="group" aria-label="Show">${Object.entries(TABS).map(([id, name]) =>
           `<button data-tab="${id}" id="tab-${id}" class="${id === tab ? "on" : ""}" aria-pressed="${id === tab}">${name}</button>`).join("")}</div>
         <div class="tab">${tab === "activity" ? activityPage(who) : (all ? allTab : oneTab)(tab, d)}</div>`}`;
-    if (focus && document.activeElement === document.body) $(focus)?.focus({preventScroll: true});
-  }
+    if (focus && document.activeElement === document.body) refocus($(focus));
+  } else if (d) box.querySelector("h1").textContent = d.name;
   if (tab === "activity" && (all || d)) refreshActivity(who);
 }
 
@@ -92,7 +92,10 @@ async function refreshActivity(who) {
   users(who);
   const get = tier => send(`traffic?${query({who, tier})}`);
   try {
-    if (first || mine.beat % 30 === 0) mine.quarter = await get("quarter");
+    if (!mine.quarter || seconds() - mine.asked > 290) {  // by the clock: a phone sleeps
+      mine.quarter = await get("quarter");
+      mine.asked = seconds();
+    }
     mine.minute = await get("minute");
     if (mine !== act_ || !$("graph")) return;
     mine.traffic = true;
@@ -171,7 +174,10 @@ function drawGraph() {
   const area = kind => parts.length ? `${line(kind)}L${middle(parts.at(-1)).toFixed(1)} ${HIGH}L${middle(parts[0]).toFixed(1)} ${HIGH}Z` : "";
   const tick = TICKS.find(t => x(from + t) >= 68) || 2 * DAY, off = zone(from);
   const ticks = [];
-  for (let at = Math.ceil((from - off) / tick) * tick + off; at < to; at += tick) if (x(at) > 22 && x(at) < wide - 22) ticks.push(at);
+  for (let at = Math.ceil((from - off) / tick) * tick + off; at < to; at += tick) {
+    const there = at + zone(at) - off;  // summer time may have begun or ended since
+    if (x(there) > 22 && x(there) < wide - 22) ticks.push(there);
+  }
   const label = at => { const when = new Date(at * 1000); return when.getHours() + when.getMinutes() ? timeOf(at).replace(":00", "") : dayOf(when); };
   const marked = act_.mark === null ? null : parts.reduce((a, b) => Math.abs((b.from + b.to) / 2 - act_.mark) < Math.abs((a.from + a.to) / 2 - act_.mark) ? b : a, parts[0]);
   svg.setAttribute("viewBox", `0 0 ${wide} ${HIGH + FOOT}`);
@@ -285,8 +291,8 @@ async function loadLog(more) {
     drawLog();
   } catch (error) {
     if (mine !== act_ || log !== mine.log || turn !== log.turn || !$("lines")) return;
-    if (log.lines) failed(error, () => loadLog(more));
-    else $("lines").innerHTML = `<p>${esc(error.message)}</p><button class="plain" id="more-lines">Try again</button>`;
+    if (more) failed(error, () => loadLog(more));
+    else if (!log.lines) $("lines").innerHTML = `<p>${esc(error.message)}</p><button class="plain" id="more-lines">Try again</button>`;
   } finally {
     if (more) log.more = 0;
   }

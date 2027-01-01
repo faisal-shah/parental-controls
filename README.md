@@ -139,6 +139,8 @@ uci commit network
 uci -q delete system.ntp.server                         # time servers by number: with localuse=0 the
 uci add_list system.ntp.server=162.159.200.1            # time service cannot look names up, and the
 uci add_list system.ntp.server=162.159.200.123          # schedules follow the router's clock
+uci set system.service=service                          # start a service again however often it has
+uci set system.service.respawn_retry=0                  # stopped: without AdGuard nothing resolves
 uci commit system
 
 uci set firewall.intercept_dns=redirect                 # a device with its own DNS setting
@@ -159,6 +161,8 @@ and dnsmasq has some of them. Then set:
 | Setting | Page | Value |
 |---|---|---|
 | Upstream DNS servers | Settings > DNS settings | [Cloudflare for Families](https://developers.cloudflare.com/1.1.1.1/setup/): `1.1.1.3`, `1.0.0.3`, `2606:4700:4700::1113`, `2606:4700:4700::1003`, and `[/lan/]127.0.0.1:54` for the names of your own devices |
+| Fallback DNS servers | Settings > DNS settings | [AdGuard's family servers](https://adguard-dns.io/en/public-dns.html), `94.140.14.15` and `94.140.15.16`: another company, for when Cloudflare does not answer. They block the same kinds of sites |
+| Upstream timeout | Settings > DNS settings | `2` seconds. With the default of 10, a device has given up before AdGuard asks the fallback |
 | Private reverse DNS servers | Settings > DNS settings | `127.0.0.1:54`, and *Enable reverse resolving of clients' IP addresses*: the query log then shows names |
 | Query log | Settings > General settings | 7 days. A router has little storage, and a day of a busy household is about 1 MB there |
 | Rate limit | Settings > DNS settings | `1000`. The default, 20 a second, counts a whole /24 network, and one page can need more |
@@ -291,9 +295,9 @@ to install.
 | `app/` | `lab/app_test.py --shots DIR`, `lab/fault_test.py`, `lab/walk_test.py` |
 | `app/updater.py` | `lab/update_test.py` |
 | `app/install.sh`, `app/*.init` | On a router: [lab/README.md](lab/README.md#on-a-router) |
-| `profiles.json` | `app/server.py check` |
+| `profiles.json` | `cd app && python3 -c 'import profiles; profiles.Profiles.load()'`, which says nothing if all is well |
 | `browsers/*.json` | `browsers/build-mac.py` |
-| `sites/` | `app/server.py check`, `lab/run.py SITE` |
+| `sites/` | The same, and `lab/run.py SITE` |
 | `recorder/` | `lab/recorder_test.py --shots DIR --adguard` |
 | The rule's form, in `app/profiles.py` | `lab/rule_forms.py`, `lab/app_test.py` |
 | The lab's isolation | `lab/leaktest.py` |

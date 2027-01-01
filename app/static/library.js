@@ -30,6 +30,7 @@ async function loadLibrary() {
 
 // Ask for a change. The answer has everything as it is then.
 async function change(path, body, done) {
+  const sheets = closings;
   acts++;
   try {
     const now = await api(`library/${path}`, body);
@@ -38,7 +39,7 @@ async function change(path, body, done) {
     lib = now.library;
     show(now.state);
     drawLibrary();
-    done?.(before);
+    if (closings === sheets) done?.(before);
   } catch (error) {
     failed(error, () => change(path, body, done));
   }
@@ -97,15 +98,22 @@ $("library").addEventListener("change", e => { if (e.target.id === "restore-file
 
 // What a profile does, and what can be done with it
 
+let profileTurn = 0;
 async function profileSheet(id) {
+  const turn = ++profileTurn, sheets = closings;
   let facts;
   try {
     facts = await api("explain");
   } catch (error) {
     return failed(error, () => profileSheet(id));
   }
-  const p = lib.profiles.find(o => o.id === id), warn = explained(facts);
-  sheet(p.name, `${warn && `<p class="warn">${esc(warn)}</p>`}${explainProfile(facts.profiles.find(o => o.id === id), facts)}
+  if (turn !== profileTurn || sheets !== closings || $("library").hidden) return;  // something else was tapped meanwhile
+  const p = lib.profiles.find(o => o.id === id), shown = facts.profiles.find(o => o.id === id), warn = explained(facts);
+  if (!p || !shown) {
+    toast("This profile is no longer there");
+    return loadLibrary();
+  }
+  sheet(p.name, `${warn && `<p class="warn">${esc(warn)}</p>`}${explainProfile(shown, facts)}
     <p class="soft">${esc(usedBy(p))}. After a switch, a page that is already open can keep working for a few minutes.</p>
     <div class="actions">${p.own ? '<button class="main" id="edit">Edit</button>' : ""}
       <button class="${p.own ? "plain" : "main"}" id="copy">Make a copy</button>
@@ -209,7 +217,7 @@ function editProfile(from) {
   }
   const extra = {dirty, back: () => { main(); look(); }};
   const added = (kind, ids, then) => () => editService(kind, null, {back: then, saved: before => {
-    const fresh = lib[kind].find(s => !before[kind].some(o => o.id === s.id));
+    const fresh = lib[kind].findLast(s => !before[kind].some(o => o.id === s.id));
     if (fresh) ids.push(fresh.id);
     then();
   }, dirty});
@@ -331,7 +339,8 @@ function editService(kind, from = null, within = null) {
   async function take(text, quiet = false) {
     if (text.length > MOST_BYTES) return toast("That is too much for a list of domains"), false;
     try {
-      const read = await api("library/read", {text});
+      const sheets = closings, read = await api("library/read", {text});
+      if (closings !== sheets) return false;
       const before = domains.length;
       domains = [...new Set([...domains, ...read.domains])];
       ({wrong} = read);

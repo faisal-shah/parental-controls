@@ -199,19 +199,6 @@ def what_counts() -> None:
     now = ask(router, {"do": "check"})
     check("and only then", [v["number"] for v in now["newer"]] == [6, 5], now["newer"])
 
-    # An updater that took every commit for a version, counted them, and gave them the commit's time
-    about = updater.CURRENT / updater.ABOUT
-
-    def installed(**what: object) -> dict:
-        about.write_text(json.dumps(json.loads(about.read_text()) | what))
-        return ask(router, {"do": "check"})
-    now = installed(hash=f"{5:040x}", number=41, at=json.loads(about.read_text())["at"] + 86_000)
-    check("the commit of a version is that version", [v["number"] for v in now["newer"]] == [6], now["newer"])
-    now = installed(hash="f" * 40, number=41, at=now["newer"][0]["at"] - 60)
-    check("another commit is older than what came after it", [v["number"] for v in now["newer"]] == [6], now["newer"])
-    now = ask(router, to(6))
-    check("and can be updated", router.runs == 6 and now["result"]["text"] == "Updated to version 6.", now)
-
     router, real = fresh(4), updater.Updater.ask
     updater.Updater.ask = lambda self, what: []
     now = ask(router, {"do": "check"})
@@ -241,6 +228,32 @@ def bad_versions() -> None:
     check("if neither starts, both are named", "6 did not start" in now["result"]["text"] and "5 did not start" in now["result"]["text"], now)
 
 
+def full_storage() -> None:
+    print("The storage is full")
+    router, real = fresh(5), updater.os.sync
+    ask(router, {"do": "check"})
+
+    def no_room() -> None:
+        raise OSError(28, "No space left on device")
+
+    updater.os.sync = no_room  # the version is unpacked, but for the last of it
+    now = ask(router, to(6))
+    updater.os.sync = real
+    check("what could not be unpacked is deleted, and the app runs on", not updater.PARTIAL.exists() and router.runs == 5 and "No space" in now["result"]["text"], now)
+    now = ask(router, to(6))
+    check("with room again, it is installed", router.runs == 6 and now["result"]["ok"], now)
+
+    router = fresh(5)
+    ask(router, {"do": "check"})
+    place, router.place = router.place, lambda folder: no_room()
+    now = ask(router, to(6))
+    check("where not even the version before can be put back, the app still runs", router.runs == 5 and not now["result"]["ok"], now)
+    check("and that is tried again", updater.UNFINISHED.exists())
+    router.place = place
+    now = ask(router, None)
+    check("at the next start", (router.runs, now["installed"]["number"]) == (5, 5) and not updater.UNFINISHED.exists(), now)
+
+
 def power_cuts() -> None:
     print("The power goes")
     real = updater.write, updater.os.sync
@@ -249,7 +262,13 @@ def power_cuts() -> None:
         Fake.step(Fake)
         real[0](path, *rest)
 
-    updater.write = write
+    def sync() -> None:
+        about = (updater.PARTIAL / updater.ABOUT).read_text()
+        (updater.PARTIAL / updater.ABOUT).write_text("")  # as the storage has it until then
+        Fake.step(Fake)
+        (updater.PARTIAL / updater.ABOUT).write_text(about)
+
+    updater.write, updater.os.sync = write, sync
     try:
         for what, broken in (("an update", {}), ("an update that does not start", {6: "start"})):
             bad, at = "", 0
@@ -277,7 +296,7 @@ def power_cuts() -> None:
 
 def main() -> int:
     with tempfile.TemporaryDirectory() as folder:
-        for name in ("HOME", "STATUS", "UNFINISHED", "VERSIONS", "CURRENT", "STATE", "STATE_BEFORE"):
+        for name in ("HOME", "STATUS", "UNFINISHED", "VERSIONS", "CURRENT", "PARTIAL", "STATE", "STATE_BEFORE"):
             setattr(updater, name, Path(folder, "home", getattr(updater, name).relative_to("/opt/adguard-profiles")))
         updater.REQUEST = Path(folder, "request")
         updater.HOME.mkdir()
@@ -285,6 +304,7 @@ def main() -> int:
         simple()
         what_counts()
         bad_versions()
+        full_storage()
         power_cuts()
     check("each version was stopped before its service was replaced", Fake.stopped_first)
     print(f"\n{failures} failed")

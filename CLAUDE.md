@@ -45,8 +45,11 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - Nothing is looked for or installed unless a person taps it: it is their router.
 - Scripts for the router run in BusyBox: POSIX sh, no bash. `shellcheck app/install.sh app/*.init`.
 - The router's flash memory wears out: write a file only when it has changed.
-- An older version may have to run on newer state (going back): add fields to
-  `state.json` and the updater's status file, do not rename or remove them.
+- There is one user, and no old formats to keep: change one where that makes the code simpler, carry the data over
+  with a step in the update that brings it, and delete that step in the next release. Dead code goes at once.
+- What must never happen: a device cut off, or a page that does not open, until a person repairs something by hand.
+  A damaged file, full storage, a clock that is wrong and a service that is away each need an answer, and a test of it.
+- What one who is not logged in sends is small, and is refused before it is read if it is not.
 - The app and the recorder have releases of their own, and a push is neither. The next
   number of the app is one more than the last; the recorder's is the one in `manifest.json`.
   The title is what people read in the app. Make a release when a change that people notice is finished and tested:
