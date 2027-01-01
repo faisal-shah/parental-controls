@@ -39,9 +39,10 @@ LOOK = """async () => {
   await refresh();
   const shown = box => box && !box.hidden && box.offsetParent !== null, all = [...document.querySelectorAll('[id]')];
   for (const {id} of all) { if (seen[id]) wrong.push('two of #' + id); seen[id] = 1; }
-  const place = location.hash.slice(1).split('/')[0], want = {'': 'home', device: 'one', profiles: 'library', history: 'history'}[place];
-  for (const id of ['home', 'one', 'library', 'history']) if ($(id).hidden !== (id !== want)) wrong.push(`#${place} shows ${id} ${!$(id).hidden}`);
+  const place = location.hash.slice(1).split('/')[0], want = {'': 'home', device: 'one', profiles: 'library', history: 'history', notices: 'notices'}[place];
+  for (const id of ['home', 'one', 'library', 'history', 'notices']) if ($(id).hidden !== (id !== want)) wrong.push(`#${place} shows ${id} ${!$(id).hidden}`);
   if ($('sheet').open !== Boolean(open)) wrong.push('a sheet without what it is about');
+  if (shown($('to-notices')) && Number($('bell').textContent) - fair.problems.length >>> 1) wrong.push(`${fair.problems.length} problems, bell ${$('bell').textContent}`);  // and one if the clock differs
   if (document.querySelector('.busy')) wrong.push('still busy: ' + document.querySelector('.busy').outerHTML.slice(0, 120));
   const {scrollWidth, clientWidth} = document.documentElement;  // a phone's innerWidth grows with the page
   if (scrollWidth > clientWidth) wrong.push(`wider than the screen by ${scrollWidth - clientWidth}`);

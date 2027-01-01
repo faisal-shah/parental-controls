@@ -221,15 +221,13 @@ function protectionText({on, until}) {
 }
 
 function draw() {
-  const {devices, others, strangers} = state, problems = [...state.problems];
-  if (Math.min(apart, 1440 - apart) > 10)
-    problems.push(`The app's clock says ${dayTime(state.clock)} and this device says ${dayTime(nowMinutes())}. Schedules follow the app's clock.`);
+  drawBell();
+  const {devices, others, strangers} = state;
   const seen = d => ({...d, use: bytes(d.use.today)});  // the speed changes all the time, and is not on this page
-  const key = JSON.stringify([state.installed, state.profiles, devices.map(seen), seen(others), strangers, problems, state.schedules_on, state.protection?.on, state.protection?.until && Math.floor(state.protection.until / 60), Math.floor(nowMinutes() / 10)]);
+  const key = JSON.stringify([state.installed, state.profiles, devices.map(seen), seen(others), strangers, state.schedules_on, state.protection?.on, state.protection?.until && Math.floor(state.protection.until / 60), Math.floor(nowMinutes() / 10)]);
   if (key === drawn || choosing()) return;
   drawn = key;
   const focus = document.activeElement?.id;
-  $("problems").innerHTML = problems.map(p => `<p>${esc(p)}</p>`).join("");
   $("all").innerHTML = `<button class="name" id="name-all" data-one="all"><span><b>All your devices</b></span></button>
     ${devices.length < 2 ? "" : chooserAll() + onlineAll()}
     <div class="house">${toggle("schedules", state.schedules_on, "Schedules")}
@@ -564,6 +562,7 @@ document.addEventListener("click", e => {
   else if (b.id === "add-top" || b.id === "add-bottom" || "add" in b.dataset) pairSheet();
   else if (b.id === "to-library") goTo("profiles");
   else if (b.id === "to-history") goTo("history");
+  else if (b.id === "to-notices") goTo("notices");
   else if (b.id === "about") updateSheet();
   else if (b.id === "change-password") passwordSheet();
   else if (b.id === "log-out") api("logout", {}).then(askLogin, failed);

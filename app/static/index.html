@@ -29,11 +29,11 @@
 <div id="home">
   <header>
     <h1>Parental Controls</h1>
+    <button id="to-notices" class="round" aria-label="Notifications" title="Notifications"><svg class="lines-only" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4"/></svg><b id="bell" role="status"></b></button>
     <button id="to-history" class="round" aria-label="History" title="History"><svg class="lines-only" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.6-5.7M4 4.5v4h4M12 8v4.3l3 1.8"/></svg></button>
     <button id="to-library" class="plain">Profiles</button>
     <button id="add-top" class="main">Add a device</button>
   </header>
-  <div id="problems" role="status"></div>
   <section id="all" aria-label="All devices"></section>
   <main id="devices"></main>
   <section id="strangers"></section>
@@ -48,6 +48,7 @@
 <div id="one" hidden></div>
 <div id="library" hidden></div>
 <div id="history" hidden></div>
+<div id="notices" hidden></div>
 </div>
 
 <dialog id="sheet" aria-labelledby="sheet-title"><div id="sheet-body"></div></dialog>
@@ -58,5 +59,6 @@
 <script src="device.js"></script>
 <script src="library.js"></script>
 <script src="history.js"></script>
+<script src="notices.js"></script>
 </body>
 </html>

@@ -1020,6 +1020,40 @@ def password_shots(page: object, shot: object) -> None:
     page.wait_for_selector("dialog:not([open])", state="attached")
 
 
+def notice_shots(app: App, page: object, shot: object) -> None:
+    print("Notifications, in a browser")
+    said = []
+    page.route("**/api/state", lambda route: route.fulfill(json=app.call("/api/state")[1] | {"problems": said}))
+    page.wait_for_selector("#bell:empty", state="attached", timeout=15000)
+    check("without one the bell has no number", not page.is_visible("#bell"))
+    said += [outside.NO_CABLE, server_app.PROTECTION_OFF, "A device is called <b>x</b>"]
+    page.wait_for_selector("#bell:has-text('3')", timeout=15000)
+    check("the bell has their number, and the main page not their text", outside.NO_CABLE not in page.inner_text("#home") and page.get_attribute("#to-notices", "aria-label") == "Notifications: 3")
+    for width in (320, 360, 375, 390, 412):
+        page.set_viewport_size({"width": width, "height": 844})
+        check(f"at {width} px the title stays clear of the buttons", page.evaluate("""() => { const text = document.createRange();
+            text.selectNodeContents(document.querySelector("#home h1"));
+            const a = text.getBoundingClientRect(), b = document.getElementById("to-notices").getBoundingClientRect();
+            return (a.right <= b.left || a.bottom <= b.top) && document.documentElement.scrollWidth <= innerWidth }"""))
+        if width in (320, 360):
+            shot(f"home-bell-{width}")
+    page.set_viewport_size({"width": 390, "height": 844})
+    shot("home-bell")
+    page.emulate_media(color_scheme="dark")
+    shot("home-bell-dark")
+    page.emulate_media(color_scheme="light")
+    page.click("#to-notices")
+    page.wait_for_selector(".notice")
+    check("its page has them, the most urgent first, as text", page.locator(".notice").all_inner_texts() == said, page.locator(".notice").all_inner_texts())
+    shot("notices")
+    said.clear()
+    page.wait_for_selector("#notices:has-text('Nothing needs your attention')", timeout=15000)
+    shot("notices-none")
+    page.unroute("**/api/state")
+    page.click("#leave-notices")
+    page.wait_for_selector("#home:not([hidden])")
+
+
 def lost_shots(page: object, shot: object) -> None:
     """The app cannot be reached for a while: every page says so, and goes on by itself."""
     print("Out of reach, in a browser")
@@ -2158,6 +2192,7 @@ def shots(app: App, folder: Path, status: dict) -> None:
         shot("phone-home")
         page.screenshot(path=folder / "phone-home-full.png", full_page=True)
         lost_shots(page, shot)
+        notice_shots(app, page, shot)
         port = app.server.http_port
         check("another opens the router's", page.get_attribute("#to-router", "href") == "http://127.0.0.1/", page.get_attribute("#to-router", "href"))
         check("a button opens AdGuard's own pages", page.get_attribute("#to-adguard", "href") == f"http://127.0.0.1:{port}/", page.get_attribute("#to-adguard", "href"))
@@ -2253,9 +2288,6 @@ def shots(app: App, folder: Path, status: dict) -> None:
         shot("computer-home")
         page.set_viewport_size({"width": 320, "height": 640})
         shot("small-home")
-        check("the title stays clear of the buttons", page.evaluate("""() => { const text = document.createRange();
-            text.selectNodeContents(document.querySelector("#home h1"));
-            return text.getBoundingClientRect().right <= document.getElementById("to-history").getBoundingClientRect().left }"""))
         small = [b.evaluate("e => e.getBoundingClientRect().height") for b in page.locator("#app button:visible, #app select:visible").all()]
         check("every button is at least 44 px high", min(small) >= 44, min(small))
         page.set_viewport_size({"width": 390, "height": 844})

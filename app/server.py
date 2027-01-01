@@ -160,7 +160,7 @@ class Config:
             raise SystemExit(f"bad setting: {exc}") from exc
 
 
-PROTECTION_OFF = "AdGuard protection is switched off, so AdGuard blocks nothing on any device, whatever its profile. Switch it on again below."
+PROTECTION_OFF = "AdGuard protection is switched off, so AdGuard blocks nothing on any device, whatever its profile. The switch is under All your devices."
 
 
 # What the app sets for a device, each with a timer and schedules of its own, and where
@@ -736,7 +736,7 @@ class Modes:
                 except ValueError:
                     continue
                 if net.version == 4 and net.subnet_of(self.config.lan.network) and net != self.config.lan.network and i not in ours:
-                    found[f"client {name}"] = (f"In AdGuard, the client {name} decides what {i} may open, not this page. "
+                    found[f"client {name}"] = (f"In AdGuard, the client {name} decides what {i} may open, not this app. "
                                                "To change that, first set up here what it is for, each device on the profile it should have. "
                                                "Then remove the client in AdGuard: Settings > Client settings.")
         return found

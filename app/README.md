@@ -19,7 +19,7 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `history.py` | What was changed, when and from where |
 | `static/index.html`, `app.js` | The parent's page: devices, timers, schedules, updates |
 | `static/device.js` | The page of one device, or of all: profile, internet, and the graph and log of what it did |
-| `static/library.js`, `history.js` | Its *Profiles* and *History* pages |
+| `static/library.js`, `history.js`, `notices.js` | Its *Profiles*, *History* and *Notifications* pages |
 | `static/setup.html`, `setup.js` | The page a child's device opens |
 | `static/profile.js`, `app.css`, `pictures/` | How a profile looks, for both |
 | `static/qr.js` | The QR code to add a device |
@@ -58,11 +58,11 @@ and settings are called `adguard-profiles`. Settings are in `/etc/config/adguard
 | What | Do |
 |---|---|
 | A site or device does not work | Put the device on another profile. If that does not help, it is not this app |
-| The page shows a yellow message | It says what is wrong and what to do |
+| The bell at the top has a number | So many messages are on its page *Notifications*. Each says what is wrong and what to do, and goes when its cause is gone |
 | A new version misbehaves | *Version* at the foot of the page, *Go back* |
 | The page does not open | Devices keep their last profiles, and their internet off or on. On the router's page, System > Startup, restart `adguard-profiles`; stopping it gives every device the internet back; `logread -e python3` says why it stopped |
 
-When the router has no internet, the first message on the page says why, as far as that can be seen: the router
+When the router has no internet, the first message under the bell says why, as far as that can be seen: the router
 has just started, no cable, no address from the box in front, only IPv6, a network that wants a login, nothing outside
 answers, the DNS servers do not answer, or AdGuard gets no answers. It looks each half minute while the page is open, and
 each five minutes otherwise, with one HTTP request to `cp.cloudflare.com` and one lookup by AdGuard.
