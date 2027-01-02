@@ -384,9 +384,7 @@ class Updater:
 
     def ready(self) -> None:
         self.look()
-        # Once, for the routers on version 44, whose updater does not know this service. To be deleted in the next version.
-        self.router.place(CURRENT.resolve())
-        self.router.run("/etc/init.d/adguard-profiles-router", "start")
+        self.router.run("/etc/init.d/adguard-profiles-router", "start")  # what the page shows of the router is from the version before
 
 
 def take_request(place: Path) -> dict:

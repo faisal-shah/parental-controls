@@ -20,7 +20,7 @@ import wifi
 import fake_air
 
 folder = Path(sys.argv[1])
-router.STATUS, router.REQUEST, router.JOINING = (folder / name for name in ("router-status.json", "router-request", "joining.json"))
+router.STATUS, router.REQUEST, router.PASSWORD, router.JOINING = (folder / name for name in ("router-status.json", "router-request", "password", "joining.json"))
 seen = json.loads(router.STATUS.read_text())
 air = fake_air.Air(folder / "air.json")
 air.wrong_password = (folder / "wrong-password").exists()
@@ -28,9 +28,12 @@ wifi.JOIN = 3
 if (folder / "slow").exists():
     wifi.measure = lambda run, measure=wifi.measure: time.sleep(5) or measure(run)
 router.run = air.run
-router.write = lambda path, text, mode: path.write_text(text)
+router.write = lambda path, text, mode, group=0: path.write_text(text)
+router.set_password = lambda kept: router.PASSWORD.write_text(kept + "\n")
 router.unused = lambda: False
-router.look = lambda: {key: seen[key] for key in ("front", "open")}
+router.move = lambda to: (folder / "moved").write_text(str(to)) and None
+router.Around = type("Around", (), {"clash": lambda self, network: None})
+router.look = lambda before=None: {key: seen[key] for key in ("lan", "front", "clash", "free", "open")}
 if os.fork() == 0:  # the app does not wait for the event
     os.setsid()
     os.close(1)

@@ -55,7 +55,8 @@ follow it as it is.
 
 | On the router only | Holds |
 |---|---|
-| `/etc/config/adguard-profiles` | AdGuard's login, the app's password, and optional settings |
+| `/etc/config/adguard-profiles` | The app's own login to AdGuard, and optional settings |
+| `/opt/adguard-profiles/password`, AdGuard's settings, `/etc/shadow` | The one password, as a bcrypt hash |
 | `/opt/adguard-profiles/state/` | Your devices, their profiles and schedules, the profiles and services you made, and the history of changes. The app writes it |
 | `/etc/adguardhome/`, `/opt/adguardhome/` | AdGuard's settings; its lists, history and statistics |
 
@@ -125,9 +126,13 @@ apk update && apk add adguardhome
 uci set adguardhome.config.work_dir=/opt/adguardhome    # the default is lost at each restart
 uci commit adguardhome
 
+uci add_list network.loopback.ipaddr=192.0.2.1/32       # for AdGuard: it stays the same when the
+uci commit network                                      # network of the devices gets other addresses
+
 uci set dhcp.@dnsmasq[0].port=54                        # dnsmasq keeps DHCP and .lan names
 uci set dhcp.@dnsmasq[0].localuse=0                     # the router looks names up without AdGuard
-uci add_list dhcp.lan.dhcp_option=6,192.168.10.1        # devices ask the router, now AdGuard
+uci add_list dhcp.lan.dhcp_option=6,192.0.2.1           # devices ask AdGuard
+uci set dhcp.lan.leasetime=1h                           # one behind a switch does not notice other addresses
 uci set dhcp.lan.dns_service=0                          # and not over IPv6
 uci commit dhcp
 
@@ -146,15 +151,23 @@ uci commit system
 uci set firewall.intercept_dns=redirect                 # a device with its own DNS setting
 uci set firewall.intercept_dns.name=Intercept-DNS       # gets AdGuard all the same
 uci set firewall.intercept_dns.target=DNAT
-uci set firewall.intercept_dns.family=any
+uci set firewall.intercept_dns.family=ipv4
 uci set firewall.intercept_dns.src=lan
 uci set firewall.intercept_dns.src_dport=53
+uci set firewall.intercept_dns.dest_ip=192.0.2.1
+uci set firewall.intercept_dns.dest_port=53
+uci set firewall.intercept_dns6=redirect                # over IPv6 to this router, where nothing
+uci set firewall.intercept_dns6.name=Intercept-DNS-IPv6 # answers
+uci set firewall.intercept_dns6.target=DNAT
+uci set firewall.intercept_dns6.family=ipv6
+uci set firewall.intercept_dns6.src=lan
+uci set firewall.intercept_dns6.src_dport=53
 uci commit firewall
 reboot
 ```
 
 Then open `http://192.168.10.1:3000` and go through AdGuard's own setup: web page on
-port 3000, DNS server on port 53 of **192.168.10.1 only**. On all addresses it would
+port 3000, DNS server on port 53 of **192.0.2.1 only**. On all addresses it would
 also answer over IPv6, where neither AdGuard nor the app can tell the devices apart;
 and dnsmasq has some of them. Then set:
 
@@ -209,7 +222,7 @@ every device.
 sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/main/app/install.sh)"
 ```
 
-It asks for AdGuard's login and a password for the app, and says where to open it:
+It asks for one password, for the app, AdGuard's pages and the router's own (user name `root`), and says where to open it:
 port 8080 of the router's address. Save that page to the phone's home screen. Until a
 device is set up there it follows AdGuard's own settings. [app/README.md](app/README.md)
 has the details.

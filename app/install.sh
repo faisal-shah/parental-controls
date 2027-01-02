@@ -5,18 +5,13 @@
 #
 #   sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/main/app/install.sh)"
 #
-# The first time it asks for AdGuard's login and a password for the app, and keeps
-# them in /etc/config/adguard-profiles. It can be run again at any time.
+# The first time it asks for one password, for the app, AdGuard's pages and the router
+# itself. It can be run again at any time.
 set -e
 
 fail() {
 	echo "$*" >&2
 	exit 1
-}
-ask() { # ask NAME QUESTION: into $NAME, not shown
-	printf '%s: ' "$2"
-	IFS= read -rs "$1"
-	echo
 }
 
 [ "$(id -u)" = 0 ] || fail "Run this as root."
@@ -24,20 +19,15 @@ command -v apk >/dev/null || fail "This needs OpenWrt 25.12 or later."
 source=https://raw.githubusercontent.com/$(uci -q get adguard-profiles.main.repository || echo faisal-shah/parental-controls)/${BRANCH:-main}
 
 echo "Installing Python."
-apk add --quiet procd-ujail python3-light python3-codecs python3-email python3-urllib
+apk add --quiet procd-ujail python3-light python3-codecs python3-email python3-urllib python3-ctypes
 
-if ! uci -q get adguard-profiles.main.password >/dev/null; then
-	printf "AdGuard's user name: "
-	IFS= read -r user
-	ask adguard "AdGuard's password"
-	ask password "A password for the app, at least 6 characters"
+uci -q get network.loopback.ipaddr | grep -qw 192.0.2.1 || fail "First give the router the address 192.0.2.1, as the README says under *AdGuard Home on the router*."
+if ! uci -q get adguard-profiles.main.adguard_password >/dev/null; then
 	(umask 077 && : >>/etc/config/adguard-profiles)
 	uci set adguard-profiles.main=settings
-	uci set adguard-profiles.main.adguard_user="$user"
-	uci set adguard-profiles.main.adguard_password="$adguard"
-	uci set adguard-profiles.main.password="$password"
+	uci set adguard-profiles.main.adguard_user=adguard-profiles # a login of its own, so that nobody's password has to be readable here
+	uci set adguard-profiles.main.adguard_password="$(hexdump -vn 24 -e '/1 "%02x"' /dev/urandom)"
 	uci commit adguard-profiles
-	new_password=1
 fi
 chmod 600 /etc/config/adguard-profiles
 
@@ -61,7 +51,8 @@ updater=$(mktemp)
 trap 'rm -f "$updater"' EXIT
 wget -qO "$updater" "$source/app/updater.py" || fail "GitHub did not give the updater. Is the internet working?"
 python3 -B "$updater" newest
-[ -z "$new_password" ] || /etc/init.d/adguard-profiles password >/dev/null # not one from an earlier installation
+python3 -B /opt/adguard-profiles/current/app/router.py adguard
+[ -s /opt/adguard-profiles/password ] || /etc/init.d/adguard-profiles password
 for helper in adguard-profiles-router adguard-profiles-update; do # from now on they wait for the app's requests
 	/etc/init.d/$helper start
 done

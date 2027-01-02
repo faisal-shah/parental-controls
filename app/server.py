@@ -10,7 +10,6 @@ that, the router's firewall lets a device use the internet or not: see internet.
     server.py                   run; adguard-profiles.init gives it its settings
     server.py check             look at the settings and at profiles.json
     server.py remove            take this app's clients and rules out of AdGuard
-    server.py forget-password   back to the password in the settings
 
 Needs nothing but Python 3.13 and its standard library.
 """
@@ -51,6 +50,7 @@ import internet
 import library
 import links
 import outside
+import passwords
 import profiles
 import router
 import signs
@@ -108,10 +108,11 @@ class UserError(Exception):
         self.status = status
 
 
-PASSWORD_LENGTH = 6  # at least
+PASSWORD_SECONDS = 60  # that a new password may take: AdGuard starts again for it
 ANSWER_SECONDS = 20  # to say whether something will be done
 DOING_SECONDS = 150  # after this, what router.py does has ended, however it did
 LISTENED_SECONDS = 7 * 86400  # so long a person who has seen all channels is not told again that the air is full
+LOOK_SECONDS = 6 * 3600  # after this, router.py looks again which networks there are in the house
 
 
 class GivesWay(Exception):
@@ -128,7 +129,7 @@ class Config:
     adguard_user: str
     adguard_password: str
     lan: ipaddress.IPv4Interface  # this router in the children's network
-    password: str
+    password_file: Path
     state_file: Path
     port: int
     profiles_file: Path
@@ -141,6 +142,7 @@ class Config:
     devices_folder: Path = Path("/sys/class/net")
     router_status: Path = router.STATUS
     router_request: Path = router.REQUEST
+    address: str = router.ADDRESS  # of this app in the children's network, whatever that network is
     offloading: bool = False  # the router's flow offloading, which passes by all firewall rules
     wan_device: str = ""  # its port for the internet; empty while that comes by Wi-Fi and is not there
     look_outside: bool = True  # whether the internet is there
@@ -148,23 +150,21 @@ class Config:
     @classmethod
     def from_env(cls) -> Config:
         env = os.environ
-        needed = ("ADGUARD_URL", "ADGUARD_USER", "ADGUARD_PASSWORD", "LAN", "APP_PASSWORD")
+        needed = ("ADGUARD_URL", "ADGUARD_USER", "ADGUARD_PASSWORD", "LAN")
         missing = [name for name in needed if not env.get(name)]
         if missing:
             raise SystemExit(f"these settings are missing: {', '.join(missing)}. Look at /etc/config/adguard-profiles")
-        if len(env["APP_PASSWORD"]) < PASSWORD_LENGTH:
-            raise SystemExit(f"the app's password in /etc/config/adguard-profiles needs at least {PASSWORD_LENGTH} characters")
         try:
             return cls(
                 env["ADGUARD_URL"].rstrip("/"), env["ADGUARD_USER"], env["ADGUARD_PASSWORD"],
-                ipaddress.IPv4Interface(env["LAN"]), env["APP_PASSWORD"],
+                ipaddress.IPv4Interface(env["LAN"]), Path(env.get("PASSWORD_FILE", router.PASSWORD)),
                 Path(env.get("APP_STATE", updater.STATE)), int(env.get("APP_PORT", "8080")),
                 Path(env.get("PROFILES", profiles.FILE)),
                 Path(env.get("APP_STATUS", updater.STATUS)), Path(env.get("APP_REQUEST", updater.REQUEST)),
                 Path(env.get("LEASES", "/tmp/dhcp.leases")), Path(env.get("NEIGHBOURS", "/proc/net/arp")),
-                env.get("NFT", cls.nft), env.get("LAN_DEVICE", cls.lan_device),
-                Path(env.get("NETWORK_DEVICES", cls.devices_folder)), Path(env.get("ROUTER_STATUS", router.STATUS)), Path(env.get("ROUTER_REQUEST", router.REQUEST)),
-                env.get("OFFLOADING") == "1", env.get("WAN_DEVICE", ""), env.get("LOOK_OUTSIDE") != "0")
+                env.get("NFT", cls.nft), env.get("LAN_DEVICE", cls.lan_device), Path(env.get("NETWORK_DEVICES", cls.devices_folder)),
+                Path(env.get("ROUTER_STATUS", router.STATUS)), Path(env.get("ROUTER_REQUEST", router.REQUEST)),
+                env.get("ADDRESS", router.ADDRESS), env.get("OFFLOADING") == "1", env.get("WAN_DEVICE", ""), env.get("LOOK_OUTSIDE") != "0")
         except ValueError as exc:
             raise SystemExit(f"bad setting: {exc}") from exc
 
@@ -371,7 +371,7 @@ class Modes:
         self.failed_logins: dict[str, list[float]] = {}
         self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
                       "schedule": [], "internet_schedule": [], "managed": [], "tags": {}, "sessions": {}, "left": None,  # the storage that was free once AdGuard's log was emptied
-                      "password": None, "note": None, "own": copy.deepcopy(library.EMPTY),
+                      "password_changed": None, "network": None, "note": None, "own": copy.deepcopy(library.EMPTY),
                       "kept": {kind: [] for kind in library.KINDS},  # see library.keep()
                       "seen": {}}  # what AdGuard was set to, and the version of this app: see look_at_adguard()
         self.stored = copy.deepcopy(self.state)  # what the file holds
@@ -392,6 +392,10 @@ class Modes:
         if notes:
             self.state["note"] = {"text": " ".join(notes), "until": int(time.time()) + 86400}
             print(*notes, file=sys.stderr, flush=True)
+        was, self.state["network"] = self.state["network"], str(config.lan.network)
+        if was not in (None, self.state["network"]):  # router.py changed it, which goes into the history
+            with contextlib.suppress(OSError):  # a full disk must not keep the app from starting
+                self.save()
 
     def build(self) -> None:
         """All profiles and services: those that come with the app, and a person's own."""
@@ -770,7 +774,7 @@ class Modes:
                       if upstream and set(upstream) <= servers), None)
         own_rules = self.own_rules(lists)
         # AdGuard answers these before it looks at a profile's rules. "A", "AAAA" and the name itself stand for the real answer, which it does check.
-        rewrites = [w for w in call("rewrite/list") or [] if w["enabled"] and w["answer"] not in ("A", "AAAA", "0.0.0.0", "::", w["domain"])] \
+        rewrites = [w for w in call("rewrite/list") or [] if w["enabled"] and w["answer"] not in ("A", "AAAA", "0.0.0.0", "::", w["domain"], self.config.address)] \
             if call("rewrite/settings")["enabled"] else []
 
         def opens(rule: str) -> bool:
@@ -1119,6 +1123,8 @@ class Modes:
             try:
                 # AdGuard is missed: see soon when it is back
                 self.tick(full=beat % (5 if "adguard" in self.problems else 30) == 0 or self.again)
+                if beat % 600 == 599:
+                    self.look_around()
             except Exception as exc:  # keep the clock alive
                 print(f"clock: {exc!r}", file=sys.stderr, flush=True)
             beat += 1
@@ -1130,7 +1136,7 @@ class Modes:
         while self.config.look_outside:
             try:
                 joined = (self.router_status().get("uplink") or {}).get("name")
-                now = outside.look(outside.Places(self.config.wan_device, joined, (str(self.config.lan.ip), 53), self.config.devices_folder))
+                now = outside.look(outside.Places(self.config.wan_device, joined, (self.config.address, 53), self.config.devices_folder))
             except Exception as exc:  # it says nothing then, which is no harm
                 print(f"internet: {exc!r}", file=sys.stderr, flush=True)
                 now = ""
@@ -1374,12 +1380,12 @@ class Modes:
                 raise UserError(f"Two devices have the address of this one, {ip}. Switch its Wi-Fi off and on, and try again.")
             pairing.update(ip=ip, mac=mac)
 
-    # Logging in
+    # Logging in, with the one password of this router: see passwords.py
 
     @property
     def password(self) -> str:
-        """The one chosen in the app, or else the one in /etc/config/adguard-profiles."""
-        return self.state["password"] or self.config.password
+        """Its hash, which router.py keeps for this app too."""
+        return self.config.password_file.read_text().strip()
 
     def check_password(self, ip: str, password: object, wrong: UserError) -> None:
         now = time.monotonic()
@@ -1388,14 +1394,15 @@ class Modes:
             if len(recent) >= 8:
                 raise UserError("Too many tries. Wait five minutes.", HTTPStatus.TOO_MANY_REQUESTS)
             self.failed_logins[ip] = [*recent, now]
-            if not hmac.compare_digest(str(password).encode(), self.password.encode()):
-                raise wrong
+        if not passwords.fits(password, self.password):  # slow on purpose, so nobody waits for it but this one
+            raise wrong
+        with self.lock:
             self.failed_logins.pop(ip, None)
 
     def log_in(self, ip: str, password: object) -> str:
         now, token = time.time(), secrets.token_urlsafe(32)
+        self.check_password(ip, password, UserError("That password is not right", HTTPStatus.UNAUTHORIZED))
         with self.lock:
-            self.check_password(ip, password, UserError("That password is not right", HTTPStatus.UNAUTHORIZED))
             sessions = self.state["sessions"]
             for key in [k for k, ends in sessions.items() if ends < now]:
                 del sessions[key]
@@ -1406,25 +1413,19 @@ class Modes:
 
     def change_password(self, ip: str, data: dict) -> str:
         """Log every device out except this one, which gets a new session."""
-        new, token = data.get("new"), secrets.token_urlsafe(32)
+        old, new, token = data.get("password"), data.get("new"), secrets.token_urlsafe(32)
+        self.check_password(ip, old, UserError("The password you use now is not that one"))
+        if why := passwords.wrong(new):
+            raise UserError(f"The new password {why}")
+        said = self.ask_router({"do": "password", "old": old, "new": passwords.hashed(new)}, PASSWORD_SECONDS)
+        if not said["ok"]:
+            raise UserError(f"The password is as before: {said['text']}", HTTPStatus.INTERNAL_SERVER_ERROR)
         with self.lock:
-            self.check_password(ip, data.get("password"), UserError("The password you use now is not that one"))
-            if not isinstance(new, str) or not PASSWORD_LENGTH <= len(new) <= 128:  # no more than MAX_STRANGER can log in with
-                raise UserError(f"The new password needs {PASSWORD_LENGTH} to 128 characters")
-            before = self.state["password"], self.state["sessions"]
-            self.state["password"] = new
+            self.state["password_changed"] = int(time.time())
             self.state["sessions"] = {self.session(token): int(time.time() + SESSION_SECONDS)}
-            try:
+            with contextlib.suppress(OSError):
                 self.save()
-            except OSError as exc:
-                self.state["password"], self.state["sessions"] = before
-                raise UserError(f"The password is as before: the router could not save it ({exc.strerror})", HTTPStatus.INTERNAL_SERVER_ERROR) from exc
         return token
-
-    def forget_password(self) -> None:
-        """Back to the one in /etc/config/adguard-profiles."""
-        self.state["password"] = None
-        self.save()
 
     def logged_in(self, token: str) -> bool:
         return self.state["sessions"].get(self.session(token), 0) > time.time()
@@ -1512,17 +1513,23 @@ class Modes:
             return {}
 
     def router_view(self) -> dict:
-        """For the page Router: where the app is found from either side, how the internet comes in, and the Wi-Fi."""
+        """The router's network, for the page: where the app is found from either side, and what else is in the house."""
         found = self.router_status()
         front, heard = found.get("front"), (found.get("wifi") or {}).get("at") or 0
         return {"crowded": [] if heard > time.time() - LISTENED_SECONDS else self.signs.full_bands(time.monotonic()),
-                "inside": [f"http://{self.config.lan.ip}:{self.config.port}"],
+                "network": str(self.config.lan.network), "own": str(self.config.lan.ip), "free": found.get("free", []), "clash": found.get("clash", []),
+                "inside": [f"http://{ip}:{self.config.port}" for ip in (self.config.lan.ip, self.config.address)],
                 "outside": [f"http://{front.partition('/')[0]}:{self.config.port}"] if front and found.get("open") else [],
                 "doing": self.router_does(found), "doing_for": int(time.time() - found["doing"]["since"]) if self.router_does(found) else 0, **{key: found.get(key) for key in ("wifi", "uplink", "said")}}
 
     def router_does(self, found: dict) -> str | None:
         doing = found.get("doing")
         return doing["what"] if doing and doing["since"] > time.time() - DOING_SECONDS else None
+
+    def move_network(self, to: object) -> None:
+        if to not in self.router_status().get("free", []):
+            raise UserError("That one is not free any more. Choose another.")
+        self.start_on_router({"do": "move", "to": to})
 
     def start_on_router(self, request: dict) -> None:
         """What takes long, or cuts this app off. The page sees in the router's status what comes of it."""
@@ -1531,6 +1538,11 @@ class Modes:
         said = self.ask_router(request, ANSWER_SECONDS)
         if not said["ok"]:
             raise UserError(said["text"], HTTPStatus.CONFLICT)
+
+    def look_around(self) -> None:
+        """Now and then: something may have come into the house that has the addresses of this router's network."""
+        if self.router_status().get("at", time.time()) < time.time() - LOOK_SECONDS and not self.config.router_request.exists():
+            self.ask_router({"do": "look"})
 
     # What the pages show
 
@@ -1545,7 +1557,7 @@ class Modes:
         return f"From {name}" if name else f"From {ip}" + (f" ({machine})" if machine else "")
 
     def view(self) -> dict:
-        updates = self.updates()
+        updates, place = self.updates(), self.router_view()
         if self.looked < time.monotonic() - 30:
             self.look_now.set()
         with self.lock:
@@ -1565,7 +1577,7 @@ class Modes:
                     "schedule": self.state["schedule"], "internet_schedule": self.state["internet_schedule"],
                     "clock": time.localtime().tm_hour * 60 + time.localtime().tm_min, "strangers": strangers,
                     "pairing": pairing, "problems": [*filter(None, [self.outside, self.signs.of_cable(time.monotonic())]), *self.problems.values()],
-                    "setup_url": f"http://{self.config.lan.ip}:{self.config.port}/setup", "router": self.router_view(), "protection": self.protection,
+                    "setup_url": place["inside"][1] + "/setup", "router": place, "protection": self.protection,
                     "changed": self.history.entries[-1:], "adguard": self.adguard_page(),
                     "installed": updates and {**updates["installed"], "newer": len(updates["newer"])}}
 
@@ -1608,7 +1620,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:")
+                         "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                         f"connect-src 'self' http://{self.modes.config.address}:{self.modes.config.port}")  # router.js, when its own address goes
         if cookie is not None:
             self.send_header("Set-Cookie", cookie)
         self.end_headers()
@@ -1721,6 +1734,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/schedules": lambda: modes.switch_schedules(bool(data["on"])),
             "/api/protection": lambda: modes.set_protection(bool(data["on"]), data.get("minutes")),
             "/api/devices/put": lambda: modes.put_device(data),
+            "/api/network": lambda: modes.move_network(data.get("to")),
             "/api/measure": lambda: modes.start_on_router({"do": "measure"}),
             "/api/channels": lambda: modes.start_on_router({"do": "channels", "channels": data.get("channels")}),
             "/api/uplink": lambda: modes.start_on_router({"do": "join", **{key: data.get(key) for key in ("name", "band", "password")}}),
@@ -1807,7 +1821,7 @@ class Server(ThreadingHTTPServer):
 
 def main() -> int:
     action = sys.argv[1:]
-    if action not in ([], ["check"], ["remove"], ["forget-password"]):
+    if action not in ([], ["check"], ["remove"]):
         print(__doc__, file=sys.stderr)
         return 2
     config = Config.from_env()
@@ -1819,10 +1833,6 @@ def main() -> int:
         print(f"The settings are complete. The built-in profiles: {', '.join(p.name for p in catalog.by_id.values())}")
         return 0
     modes = Handler.modes = Modes(config, AdGuard(config), catalog)
-    if action == ["forget-password"]:
-        BY.set("On the router")
-        modes.forget_password()
-        return 0
     if action == ["remove"]:
         try:
             modes.leave_adguard()

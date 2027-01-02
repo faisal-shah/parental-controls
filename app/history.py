@@ -197,8 +197,10 @@ def library(old: dict, new: dict, names: Callable[[dict, str], dict[str, str]]) 
 
 
 def access(old: dict, new: dict) -> list[Change]:
-    if old["password"] != new["password"]:  # which ends all sessions, and starts one
-        return [("Password", "Changed" if new["password"] else "Set back to the one in the router's settings", "")]
+    if old["network"] and old["network"] != new["network"]:
+        return [("The network", f"{old['network']} → {new['network']}", ""), *access(old | {"network": None}, new)]
+    if old["password_changed"] != new["password_changed"]:  # which ends all sessions, and starts one
+        return [("Password", "Changed", "")]
     there, gone = new["sessions"].keys() - old["sessions"].keys(), old["sessions"].keys() - new["sessions"].keys()
     ended = [key for key in gone if old["sessions"][key] > time.time()]
     return [*[("This app", "Logged in", "")] * len(there), *[("This app", "Logged out", "")] * len(ended)]

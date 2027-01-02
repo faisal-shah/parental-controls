@@ -42,10 +42,13 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - When something fails, show the reason the system gives, in full.
 - Run `lab/update_test.py` after changing `app/updater.py`. A mistake there reaches every
   router that is updated.
-- `signs.py`, `radio.py`, `wifi.py` and `static/wifi.js` are the same as in `openwrt-parental-controls`, but for the names. Change both.
+- `app/` and `lab/` are the same as in `openwrt-parental-controls`, but for the names, the ports, `app/install.sh` and the initial setup, which is only there. Change both.
 - Run `lab/signs_test.py` after changing `app/signs.py`. It is to say nothing rather than something false.
 - Run `lab/radio_test.py` after changing `app/radio.py` or `app/wifi.py`.
 - `router.py` is root: it takes only what it knows, and checks it itself. What the router is set to is shown, and not changed without a person once a device is set up.
+  Only when the network in front has the same addresses does it move away by itself.
+- The devices use 192.0.2.1 for AdGuard, never the router's address in their network: that changes.
+- A step that changes several files is noted first (`moving.json`, `joining.json`), or has an order in which a second try puts it right.
 - Nothing is looked for or installed unless a person taps it: it is their router.
 - Scripts for the router run in BusyBox: POSIX sh, no bash. `shellcheck app/install.sh app/*.init`.
 - The router's flash memory wears out: write a file only when it has changed.

@@ -26,7 +26,8 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `static/qr.js` | The QR code to add a device |
 | `install.sh`, `adguard-profiles.init`, `capabilities.json` | Installing, the service, and the one right it has |
 | `updater.py`, `adguard-profiles-update.init` | Updating and going back, from the page |
-| `router.py`, `adguard-profiles-router.init` | What needs root on the router itself, apart from the app |
+| `router.py`, `adguard-profiles-router.init` | The router's own network and the password: what needs root, apart from the app |
+| `passwords.py` | The one password, and its hash |
 | `wifi.py`, `radio.py` | Used by `router.py`. The radios: listening, channels, and the Wi-Fi of the router in front; and the arithmetic of the suggestion |
 
 ## Install
@@ -40,8 +41,7 @@ and settings are called `adguard-profiles`. Settings are in `/etc/config/adguard
 
 | Option | |
 |---|---|
-| `adguard_user`, `adguard_password` | AdGuard's login |
-| `password` | The app's first password, at least 6 characters. One chosen in the app, with *Change password*, takes its place |
+| `adguard_user`, `adguard_password` | The app's own login to AdGuard |
 | `adguard_url` | `http://127.0.0.1:3000` if left out |
 | `port` | 8080 |
 | `network` | `lan`: the OpenWrt network whose devices are filtered |
@@ -53,7 +53,7 @@ and settings are called `adguard-profiles`. Settings are in `/etc/config/adguard
 | Change a setting | `uci set adguard-profiles.main.port=8081; uci commit adguard-profiles; service adguard-profiles restart` |
 | Look at the settings and profiles for mistakes | `service adguard-profiles check` |
 | Update without the page | The installation, again |
-| Get in again after forgetting the password | `service adguard-profiles password`: the one in `/etc/config/adguard-profiles` is valid again. `uci get adguard-profiles.main.password` shows it |
+| Get in again after forgetting the password | `service adguard-profiles password` asks for another one |
 | Take the app out | `service adguard-profiles remove`. Every device follows AdGuard's own settings, as before the app. The devices are kept, and the installation brings them back; to forget them too, delete `/opt/adguard-profiles` and `/etc/config/adguard-profiles` |
 
 ## When something is wrong
@@ -117,11 +117,42 @@ as it does the updater. It accepts these:
 
 | Request | Done if |
 |---|---|
+| Look which networks there are | always |
+| Move the router's network | the new one is on its own list of free ones |
 | Listen on the Wi-Fi channels | always |
 | Change channels | they are among those that it found when it listened |
 | Get the internet by a Wi-Fi, or by cable | it heard that Wi-Fi. It goes back by itself if there is no internet |
+| Change the password | the request has the old password. So whoever takes over the app cannot do it |
+
+The password is kept only as a bcrypt hash, the same in `/opt/adguard-profiles/password`, AdGuard's settings and
+`/etc/shadow`. AdGuard has no way to change a login but its file, so it is stopped and started for that: no name is
+looked up for some seconds. The app's file is written last; after a power failure in between, both passwords open
+something, and changing it again puts all three right. Every session of the app ends with the old password.
 
 What it found is in `/var/run/adguard-profiles-router/status.json`; `logread -e python3` has its log.
+
+### Its network
+
+The router's network must be another one than every network that its devices are to reach. The app
+shows it under *Router*, and there it can be changed to one of those that are free.
+
+```mermaid
+flowchart TD
+    U["A network comes up, every six hours,<br/>or somebody asks"] --> F{"Does the router in front<br/>have the same?"}
+    F -->|yes: there is no internet| M["Move to a free one, at once"]
+    F -->|no| P["Ask all addresses of its own network,<br/>and of the free ones, through the router in front"]
+    P --> A{"Does one of its own answer?"}
+    A -->|yes| N["A notice in the app,<br/>with the free ones to choose from"]
+    A -->|no| O[Nothing to do]
+    N -->|a person chooses| M
+```
+
+What does not answer a ping, or was off, is not found until it does. `192.168.x.1` of a network with the same numbers
+as its own cannot be told from the router itself.
+
+With a move go the fixed addresses and port forwards that name one of the old addresses, and every device gets a new
+one: cables and Wi-Fi are off for some seconds, so that the devices ask. One behind a switch does not notice, and
+has no internet until it asks by itself, half an hour at most. A move that a power failure cuts short is finished when the router starts.
 
 ### Its Wi-Fi
 
@@ -294,9 +325,8 @@ minute.
   `updater.py`, which takes nothing but a version from its own list.
 - One password. Eight wrong tries from an address lock
   it out for five minutes. A login lasts 180 days on a device.
-- `/etc/config/adguard-profiles` holds the app's first password and AdGuard's administrator password.
-  Only root can read it. A password chosen in the app is in the state file, which root and the
-  app can read. Changing it logs out every other device.
+- `/etc/config/adguard-profiles` holds the app's own login to AdGuard, which may change everything there. Only root can read it.
+  The one password is kept only as a hash. Changing it logs out every other device.
 - The setup page is open to every device. It only takes the code and
   shows the device its own profile.
 

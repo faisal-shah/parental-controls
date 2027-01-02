@@ -40,6 +40,7 @@ from rules import ROOT
 sys.path.insert(0, str(ROOT / "app"))
 import activity
 import outside
+import passwords
 import server as server_app
 import signs
 
@@ -84,6 +85,7 @@ class App:
         self.look = "0"  # not at the internet, which the lab does not have
         ubus = state / "bin/ubus"
         ubus.parent.mkdir()
+        self.set_password(PASSWORD)
         self.around()
         ubus.write_text(f'#!/bin/sh\n[ ! -e {state}/ubus-refuses ] || {{ echo "Permission denied" >&2; exit 4; }}\n'
                         f'case "$*" in *profiles.router*) exec /usr/bin/python3 -B {ROOT}/lab/fake_router.py {self.run} ;; esac\n'
@@ -105,10 +107,15 @@ class App:
         self.heard()
         self.start()
 
+    def set_password(self, password: str) -> None:
+        """As router.py does."""
+        (self.run / "password").write_text(passwords.hashed(password) + "\n")
+
     def around(self, **what: object) -> None:
         """What router.py has seen."""
-        (self.run / "router-status.json").write_text(json.dumps({"front": "192.168.10.50/24", "open": True, "result": None, "said": None,
-                                                                 "wifi": {"at": None, "radios": [], "networks": [], "ways": []}, "uplink": {"name": None, "radio": None}} | what))
+        (self.run / "router-status.json").write_text(json.dumps({"lan": "127.0.1.1/24", "front": "192.168.10.50/24", "clash": [], "at": int(time.time()), "result": None, "open": True,
+                                                                 "wifi": {"at": None, "radios": [], "networks": [], "ways": []}, "uplink": {"name": None, "radio": None},
+                                                                 "free": ["192.168.73.0/24", "192.168.74.0/24", "192.168.83.0/24"]} | what))
 
     def heard(self, **on: str) -> None:
         """The table of the kernel's bridge: on which port it last heard the MAC address of each of these."""
@@ -126,9 +133,9 @@ class App:
         return {"PATH": f"{self.state}/bin:/usr/bin", "NFT": str(self.nft), "PYTHONDONTWRITEBYTECODE": "1", "APP_STATE": str(self.state / "state.json"),
                "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": self.server.user,
                "ADGUARD_PASSWORD": self.server.password, "LAN": "127.0.1.1/24",
-               "APP_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
+               "ADDRESS": "127.0.1.1", "PASSWORD_FILE": str(self.run / "password"), "ROUTER_STATUS": str(self.run / "router-status.json"),
+               "ROUTER_REQUEST": str(self.run / "router-request"), "PROFILES": str(self.profiles),
                "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours), "NETWORK_DEVICES": str(self.net), "WAN_DEVICE": "wan", "LOOK_OUTSIDE": self.look,
-               "ROUTER_STATUS": str(self.run / "router-status.json"), "ROUTER_REQUEST": str(self.run / "router-request"),
                "APP_STATUS": str(self.state / "status.json"), "APP_REQUEST": str(self.run / "request"), "APP_PORT": str(self.port)}
 
     def start(self) -> None:
@@ -904,47 +911,46 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     for s in flood:
         s.close()
 
-    print("Another password")
-    global PASSWORD
+    print("Another password, set on the router")
     was, old = PASSWORD, app.cookie
-    PASSWORD = "another good password"
-    app.stop()
-    app.start()
+    app.set_password("another good password")
     check("logs everyone out", app.call("/api/state")[0] == 401)
-    PASSWORD = was
-    app.stop()
-    app.start()
-    app.cookie = old
+    app.set_password(was)
+    app.call("/api/login", {"password": was})
+    old = app.cookie
 
     print("Changing the password in the app")
     change = lambda now, new, source="127.0.0.9": app.call("/api/password", {"password": now, "new": new}, source)
     login = lambda password: app.call("/api/login", {"password": password}, headers={"Cookie": ""})[0]
     check("not with a wrong one", change("wrong", "abcdef") == (400, {"error": "The password you use now is not that one"}))
-    check("not to five characters", change(was, "abcde")[0] == 400 and change(was, None)[0] == 400)
+    check("not to seven characters", change(was, "abcdefg")[0] == 400 and change(was, None)[0] == 400)
+    check("nor to more than bcrypt looks at", "at most 72" in change(was, "é" * 37)[1]["error"])
     check("so it is as before", app.call("/api/state")[0] == 200)
-    app.state.chmod(0o500)
-    refused = change(was, "abcdef")
-    app.state.chmod(0o700)
-    check("nor when it cannot be saved", refused[0] == 500 and "as before" in refused[1]["error"] and app.call("/api/state")[0] == 200, refused)
-    check("six characters are enough", change(was, "abcdef")[0] == 200)
+    (app.run / "password").chmod(0o400)
+    refused = change(was, "abcdefgh")
+    (app.run / "password").chmod(0o600)
+    check("nor when it cannot be saved", refused[0] == 500 and "Permission denied" in refused[1]["error"] and "as before" in refused[1]["error"] and app.call("/api/state")[0] == 200, refused)
+    (app.state / "ubus-refuses").write_text("")
+    refused = change(was, "abcdefgh")
+    (app.state / "ubus-refuses").unlink()
+    check("nor when the router's side cannot be started", refused[0] == 502 and "Permission denied" in refused[1]["error"] and login(was) == 200, refused)
+    check("eight characters are enough", change(was, "abcdefgh")[0] == 200)
     check("this device stays logged in", app.call("/api/state")[0] == 200 and app.cookie != old)
     mine, app.cookie = app.cookie, old
     check("the others are logged out", app.call("/api/state")[0] == 401)
     check("the old password is not valid", login(was) == 401)
     app.stop()
     app.start()
-    check("the new one is, after a restart too", login("abcdef") == 200)
+    check("the new one is, after a restart too", login("abcdefgh") == 200)
     app.cookie = mine
     check("nor is anyone logged out by that", app.call("/api/state")[0] == 200)
     for _ in range(8):
-        change("guess", "abcdef", "127.0.1.98")
-    check("guessing is stopped here too", change("abcdef", was, "127.0.1.98")[0] == 429)
+        change("a wrong guess", "abcdefgh", "127.0.1.98")
+    check("guessing is stopped here too", change("abcdefgh", was, "127.0.1.98")[0] == 429)
     app.cookie = ""
-    check("not without logging in", change("abcdef", "abcdefg")[0] == 401)
-    app.stop()
-    app.command("forget-password")
-    app.start()
-    check("`service adguard-profiles password` brings the first one back", login("abcdef") == 401 and login(was) == 200)
+    check("not without logging in", change("abcdefgh", "abcdefghi")[0] == 401)
+    app.set_password(was)
+    login(was)
     app.call("/api/devices/remove", {"mac": IPAD[0]})
 
 
@@ -1012,14 +1018,44 @@ def router_shots(app: App, page: object, shot: object) -> None:
     page.click("#to-the-router")
     page.wait_for_selector("#router a")
     links = page.eval_on_selector_all("#router a", "all => all.map(a => a.href)")
-    check("the page of the router has every address", links == [f"http://127.0.1.1:{app.port}/", f"http://192.168.10.50:{app.port}/", f"http://127.0.0.1:{app.server.http_port}/", "http://127.0.0.1/"], links)
+    check("the page of the router has every address", links == [f"http://127.0.1.1:{app.port}/", f"http://127.0.1.1:{app.port}/",
+          f"http://192.168.10.50:{app.port}/", f"http://127.0.0.1:{app.server.http_port}/", "http://127.0.0.1/"], links)
     shot("router")
     page.emulate_media(color_scheme="dark")
     page.set_viewport_size({"width": 320, "height": 640})
     shot("router-small-dark")
     page.emulate_media(color_scheme="light")
     page.set_viewport_size({"width": 390, "height": 844})
+    page.select_option("#network", "192.168.74.0/24")
+    shot("router-change")
+    page.click("#sheet [data-close]")
+    page.wait_for_selector("#sheet:not([open])", state="attached")
+    page.wait_for_timeout(300)
+    check("not now: it shows the one it has", page.input_value("#network") == "127.0.1.0/24" and not (app.run / "moved").exists())
+    page.select_option("#network", "192.168.74.0/24")
+    app.around(free=["192.168.73.0/24"])
+    page.click("#move")
+    page.wait_for_selector("#toast:has-text('not free any more')")
+    page.click("#toast button")
+    app.around()
+    page.click("#move")
+    page.wait_for_selector("#status.job:has-text('Changing the addresses')")
+    page.wait_for_selector("#toast:has-text('The addresses are changed to 192.168.74.0/24')")
+    check("the router is told to change", (app.run / "moved").read_text() == "192.168.74.0/24")
     page.click("#leave-router")
+    app.around(clash=["127.0.1.20", "127.0.1.31", "127.0.1.32", "127.0.1.33"])
+    page.wait_for_selector("#bell:not(:empty)", timeout=30000)
+    page.click("#to-notices")
+    page.wait_for_selector("#notices:has-text('Something else in your house has addresses like')", timeout=30000)
+    shot("notices-clash")
+    page.click("#to-clash")
+    page.wait_for_selector("#router .warn")
+    shot("router-clash")
+    app.around()
+    page.wait_for_selector("#router .warn", state="detached", timeout=30000)
+    page.click("#leave-router")
+    page.click("#leave-notices")  # where the way to it began
+    page.wait_for_selector("#home:not([hidden])")
 
 
 def wifi_shots(app: App, page: object, shot: object) -> None:
@@ -1112,16 +1148,16 @@ def password_shots(page: object, shot: object) -> None:
             page.fill(field, value)
         page.click("#passwords .main")
 
-    for values, text in (((PASSWORD, "abcde", "abcde"), "at least 6"), ((PASSWORD, "abcdef", "abcdeg"), "not the same"),
-                         (("wrong", "abcdef", "abcdef"), "not that one")):
+    for values, text in (((PASSWORD, "abcdefg", "abcdefg"), "at least 8"), ((PASSWORD, "abcdefgh", "abcdefgi"), "not the same"),
+                         (("wrong", "abcdefgh", "abcdefgh"), "not that one")):
         attempt(*values)
         page.wait_for_selector(f"#password-error:has-text('{text}')")
     shot("phone-password")
-    attempt(PASSWORD, "abcdef", "abcdef")
+    attempt(PASSWORD, "abcdefgh", "abcdefgh")
     page.wait_for_selector("#toast:has-text('Password changed')")
     check("the page goes on after a new password", page.evaluate("fetch('/api/state').then(r => r.status)") == 200)
     page.click("#change-password")
-    attempt("abcdef", PASSWORD, PASSWORD)
+    attempt("abcdefgh", PASSWORD, PASSWORD)
     page.wait_for_selector("dialog:not([open])", state="attached")
     page.click("#leave-router")
 
@@ -1805,6 +1841,9 @@ def history(server: agh.TestAGH, app: App) -> None:
         del old["seen"]
         state.write_text(json.dumps(old))
 
+    file_of = lambda: json.loads(state.read_text())
+    restart(lambda: state.write_text(json.dumps(file_of() | {"network": "192.168.10.0/24"})))
+    check("another network of the router", log()[0] == ("The network", "192.168.10.0/24 → 127.0.1.0/24", "The app itself"), log()[0])
     before = log()
     restart(forget)
     check("the first look at AdGuard, after an update, is no change", log() == before, log()[:3])

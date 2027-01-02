@@ -493,18 +493,18 @@ function passwordSheet() {
     <input id="${id}" type="password" autocomplete="${use}" required></div>`;
   sheet("Change password", `<form id="passwords" class="actions" novalidate>
     ${field("old-password", "Password now", "current-password")}
-    ${field("new-password", "New password, at least 6 characters", "new-password")}
+    ${field("new-password", "New password, at least 8 characters", "new-password")}
     ${field("same-password", "New password again", "new-password")}
     <p class="error" id="password-error" role="alert"></p>
     <button class="main">Change password</button>
-    <p class="soft">Every other phone and browser is then logged out of this app.</p></form>`);
+    <p class="soft">It is then also the one for AdGuard and for the router's own pages, and every other phone and browser is logged out. New websites do not open for some seconds.</p></form>`);
   $("passwords").onsubmit = async e => {
     e.preventDefault();
     const [password, wanted, again] = ["old-password", "new-password", "same-password"].map(id => $(id).value);
     const say = text => { if ($("password-error")) $("password-error").textContent = text; else toast(text); };
     say("");
     if (!password) return say("Type the password you use now");
-    if (wanted.length < 6) return say("The new password needs at least 6 characters");
+    if (wanted.length < 8) return say("The new password needs at least 8 characters");
     if (wanted !== again) return say("The two new passwords are not the same");
     const before = closings;
     try {
@@ -566,7 +566,7 @@ document.addEventListener("click", e => {
   else if (b.id === "to-library") goTo("profiles");
   else if (b.id === "to-history") goTo("history");
   else if (b.id === "to-notices") goTo("notices");
-  else if (b.id === "to-the-router") goTo("router");
+  else if (b.id === "to-the-router" || b.id === "to-clash") goTo("router");
   else if (b.id === "to-air") act("measure", {}, () => goTo("router"));
   else if (b.id === "about") updateSheet();
   else if (b.id === "change-password") passwordSheet();
@@ -883,6 +883,7 @@ const JOBS = {  // how to say it, and how many seconds it usually takes
   measure: ["Listening on the Wi-Fi channels. The Wi-Fi may pause for some seconds.", 25],
   channels: ["Changing the channel. The Wi-Fi comes back by itself.", 20],
   join: ["Trying the other way to the internet. If it does not work, all goes back by itself.", 60],
+  move: ["Changing the addresses. Your devices come back by themselves.", 40],
 };
 
 // Called with each new state: starts the line for something that takes long, and says how it ended.
