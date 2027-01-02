@@ -293,6 +293,8 @@ to install.
 | Changed | Run |
 |---|---|
 | `app/outside.py` | `lab/outside_test.py` |
+| `app/signs.py` | `lab/signs_test.py` |
+| `app/radio.py`, `app/wifi.py` | `lab/radio_test.py` |
 | `app/` | `lab/app_test.py --shots DIR`, `lab/fault_test.py`, `lab/walk_test.py` |
 | `app/updater.py` | `lab/update_test.py` |
 | `app/install.sh`, `app/*.init` | On a router: [lab/README.md](lab/README.md#on-a-router) |

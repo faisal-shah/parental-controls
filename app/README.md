@@ -14,17 +14,20 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `library.py` | Profiles and services made in the app: checking, changing, saving to a file and restoring |
 | `links.py` | How each device is connected: by which port, or by Wi-Fi |
 | `outside.py` | Whether the router has internet, and if not, what to do about it |
+| `signs.py` | Whether the cable from the internet is bad, or the air full of other Wi-Fi networks |
 | `internet.py` | The firewall: which devices may use the internet, and how much each uses |
 | `activity.py` | The numbers for the graphs, and AdGuard's log of lookups for each device |
 | `history.py` | What was changed, when and from where |
 | `static/index.html`, `app.js` | The parent's page: devices, timers, schedules, updates |
 | `static/device.js` | The page of one device, or of all: profile, internet, and the graph and log of what it did |
-| `static/library.js`, `history.js`, `notices.js` | Its *Profiles*, *History* and *Notifications* pages |
+| `static/library.js`, `history.js`, `notices.js`, `router.js`, `wifi.js` | Its *Profiles*, *History*, *Notifications* and *Router* pages |
 | `static/setup.html`, `setup.js` | The page a child's device opens |
 | `static/profile.js`, `app.css`, `pictures/` | How a profile looks, for both |
 | `static/qr.js` | The QR code to add a device |
 | `install.sh`, `adguard-profiles.init`, `capabilities.json` | Installing, the service, and the one right it has |
 | `updater.py`, `adguard-profiles-update.init` | Updating and going back, from the page |
+| `router.py`, `adguard-profiles-router.init` | What needs root on the router itself, apart from the app |
+| `wifi.py`, `radio.py` | Used by `router.py`. The radios: listening, channels, and the Wi-Fi of the router in front; and the arithmetic of the suggestion |
 
 ## Install
 
@@ -63,9 +66,12 @@ and settings are called `adguard-profiles`. Settings are in `/etc/config/adguard
 | The page does not open | Devices keep their last profiles, and their internet off or on. On the router's page, System > Startup, restart `adguard-profiles`; stopping it gives every device the internet back; `logread -e python3` says why it stopped |
 
 When the router has no internet, the first message under the bell says why, as far as that can be seen: the router
-has just started, no cable, no address from the box in front, only IPv6, a network that wants a login, nothing outside
+has just started, no cable, a Wi-Fi in front that does not let it in, no address from the box in front, only IPv6, a network that wants a login, nothing outside
 answers, the DNS servers do not answer, or AdGuard gets no answers. It looks each half minute while the page is open, and
 each five minutes otherwise, with one HTTP request to `cp.cloudflare.com` and one lookup by AdGuard.
+
+It also says when the cable from the internet was out three times within a day, each five minutes counted once; when that cable carries less than 1000 Mbit/s
+although both ends can do that; and when the air is [full](#its-wi-fi).
 
 ## Versions and updates
 
@@ -102,6 +108,44 @@ sequenceDiagram
   once it is installed. Protect that account, or follow a fork: `repository`.
 
 `logread -e python3` has the updater's log too.
+
+## The router
+
+The page *Router* shows how the router is set. The app has no rights but one, so what needs
+more is done by `router.py`, as root and only for the time that takes. The app leaves a request and wakes it with an event,
+as it does the updater. It accepts these:
+
+| Request | Done if |
+|---|---|
+| Listen on the Wi-Fi channels | always |
+| Change channels | they are among those that it found when it listened |
+| Get the internet by a Wi-Fi, or by cable | it heard that Wi-Fi. It goes back by itself if there is no internet |
+
+What it found is in `/var/run/adguard-profiles-router/status.json`; `logread -e python3` has its log.
+
+### Its Wi-Fi
+
+The page shows, for each radio, the other networks nearby and how much room is left on each channel, and
+suggests one. Until the first device is set up, the router does this by itself each time it is switched on. Later it listens only when somebody asks, because the Wi-Fi pauses for some seconds
+meanwhile, but it counts all the time how long others send on its channel. If that was half of the time or more for most of an hour, the app says so under its bell for a day, with a button to listen;
+not if somebody has done that in the last seven days. A channel's score is
+
+> width × min(log₂(1 + signal / noise), 10) × share of the time in which it is free
+
+| | From |
+|---|---|
+| Signal | −60 dBm, as from a phone one or two rooms away. For the router in front: as measured |
+| Noise | What the radio measures, with every network under −82 dBm, for which a radio does not wait, and on 2.4 GHz every one that overlaps from a neighbouring channel |
+| Free | What the radio measured, or 92 % for each other network on the channel, whichever is less |
+
+The one in use stays unless another is 15 % better. Channels with radar can be chosen but are not suggested: the Wi-Fi must leave
+one, for half an hour, when it hears a radar. The same measurement always gives the same suggestion.
+
+**The internet can come by the Wi-Fi of the router in front**, instead of a cable. The app shows the networks that the router heard,
+suggests the band, and asks for the password. If that brings no address within a minute, or the power goes meanwhile, all goes back to what it was.
+The radio that is joined has the channel of the router in front, for the devices of this one too, and carries everything twice, so
+at half the speed; the others are for the devices alone. This router may then have another address in that network, which
+port forwards to it and WireGuard from outside need to know.
 
 ## What it does in AdGuard
 

@@ -52,6 +52,8 @@ import library
 import links
 import outside
 import profiles
+import router
+import signs
 import updater
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -107,6 +109,9 @@ class UserError(Exception):
 
 
 PASSWORD_LENGTH = 6  # at least
+ANSWER_SECONDS = 20  # to say whether something will be done
+DOING_SECONDS = 150  # after this, what router.py does has ended, however it did
+LISTENED_SECONDS = 7 * 86400  # so long a person who has seen all channels is not told again that the air is full
 
 
 class GivesWay(Exception):
@@ -134,8 +139,11 @@ class Config:
     nft: str = "/usr/sbin/nft"
     lan_device: str = "br-lan"
     devices_folder: Path = Path("/sys/class/net")
+    router_status: Path = router.STATUS
+    router_request: Path = router.REQUEST
     offloading: bool = False  # the router's flow offloading, which passes by all firewall rules
-    wan_device: str = ""  # its port for the internet; empty if this is no router
+    wan_device: str = ""  # its port for the internet; empty while that comes by Wi-Fi and is not there
+    look_outside: bool = True  # whether the internet is there
 
     @classmethod
     def from_env(cls) -> Config:
@@ -155,7 +163,8 @@ class Config:
                 Path(env.get("APP_STATUS", updater.STATUS)), Path(env.get("APP_REQUEST", updater.REQUEST)),
                 Path(env.get("LEASES", "/tmp/dhcp.leases")), Path(env.get("NEIGHBOURS", "/proc/net/arp")),
                 env.get("NFT", cls.nft), env.get("LAN_DEVICE", cls.lan_device),
-                Path(env.get("NETWORK_DEVICES", cls.devices_folder)), env.get("OFFLOADING") == "1", env.get("WAN_DEVICE", ""))
+                Path(env.get("NETWORK_DEVICES", cls.devices_folder)), Path(env.get("ROUTER_STATUS", router.STATUS)), Path(env.get("ROUTER_REQUEST", router.REQUEST)),
+                env.get("OFFLOADING") == "1", env.get("WAN_DEVICE", ""), env.get("LOOK_OUTSIDE") != "0")
         except ValueError as exc:
             raise SystemExit(f"bad setting: {exc}") from exc
 
@@ -322,6 +331,15 @@ def clean_name(value: object) -> str:
     return name
 
 
+def send_event(name: str) -> str:
+    """Start the helper that waits for this. Returns why not, if it is so."""
+    try:
+        subprocess.run(["ubus", "call", "service", "event", json.dumps({"type": name, "data": {}})], capture_output=True, text=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return (getattr(exc, "stderr", "") or str(exc)).strip()
+    return ""
+
+
 class Modes:
     """The devices and their modes, and what AdGuard is told."""
 
@@ -343,6 +361,7 @@ class Modes:
         self.pairing: dict | None = None
         self.problems: dict[str, str] = {}
         self.outside, self.looked, self.look_now = "", 0.0, threading.Event()  # why there is no internet, when that was looked at, and to do it at once
+        self.signs = signs.Signs(config.devices_folder, config.wan_device)
         self.protection: dict | None = None  # AdGuard's main switch, as last seen; None while it does not answer
         self.conflicts: dict[str, str] = {}  # what other clients in AdGuard stand in the way of
         self.strays: dict[str, str] = {}  # other clients in AdGuard that decide for a device behind the router
@@ -1107,10 +1126,11 @@ class Modes:
 
     def run_outside(self) -> None:
         """See whether there is internet: often while somebody has the page open or something is wrong."""
-        places, before = outside.Places(self.config.wan_device, (str(self.config.lan.ip), 53), self.config.devices_folder), ""
-        while self.config.wan_device:
+        before = ""
+        while self.config.look_outside:
             try:
-                now = outside.look(places)
+                joined = (self.router_status().get("uplink") or {}).get("name")
+                now = outside.look(outside.Places(self.config.wan_device, joined, (str(self.config.lan.ip), 53), self.config.devices_folder))
             except Exception as exc:  # it says nothing then, which is no harm
                 print(f"internet: {exc!r}", file=sys.stderr, flush=True)
                 now = ""
@@ -1142,6 +1162,8 @@ class Modes:
                         activity.count(self.adguard.call, self.traffic, {d["name"]: d["mac"] for d in self.entries()})
                 if beat % 60 == 59:
                     self.traffic.save()
+                if beat % (signs.EVERY // COUNT_SECONDS) == 0:
+                    self.signs.look(time.monotonic())
             except Exception as exc:  # keep counting
                 print(f"activity: {exc!r}", file=sys.stderr, flush=True)
             beat += 1
@@ -1453,12 +1475,62 @@ class Modes:
         temporary.write_text(json.dumps({"do": data["do"], **wanted[data["do"]]}))
         temporary.replace(request)
         # adguard-profiles-update.init waits for this event, and starts the updater with the rights that this app lacks.
-        try:
-            subprocess.run(["ubus", "call", "service", "event", '{"type": "adguard-profiles.update", "data": {}}'],
-                           capture_output=True, text=True, timeout=10, check=True)
-        except (OSError, subprocess.SubprocessError) as exc:
+        if why := send_event("adguard-profiles.update"):
             request.unlink(missing_ok=True)
-            raise UserError(f"The updater could not be started: {(getattr(exc, 'stderr', '') or str(exc)).strip()}", HTTPStatus.BAD_GATEWAY) from exc
+            raise UserError(f"The updater could not be started: {why}", HTTPStatus.BAD_GATEWAY)
+
+    # What only root may do to the router: see router.py
+
+    def ask_router(self, request: dict, seconds: float = 0) -> dict | None:
+        """Leave a request, and wait so long for what comes of it."""
+        request, place = request | {"id": secrets.token_hex(8)}, self.config.router_request
+        temporary = place.with_suffix(".new")
+        with open(private(temporary, os.O_TRUNC), "w") as f:
+            f.write(json.dumps(request))
+        temporary.replace(place)
+        if why := send_event("adguard-profiles.router"):
+            place.unlink(missing_ok=True)
+            raise UserError(f"Nothing was changed: the app's helper on the router could not be started. {why}", HTTPStatus.BAD_GATEWAY)
+        end, again = time.monotonic() + seconds, time.monotonic() + 2
+        while time.monotonic() < end:
+            if (result := self.router_status().get("result")) and result["id"] == request["id"]:
+                return result
+            if place.exists() and time.monotonic() > again:  # it may have been about to end when it was called
+                send_event("adguard-profiles.router")
+                again = time.monotonic() + 2
+            time.sleep(.1)
+        if seconds:
+            place.unlink(missing_ok=True)
+            raise UserError("The app's helper on the router does not answer, so this may be done or not. Load this page again to see. "
+                            "If it stays so: on the router's own pages, System > Startup, restart adguard-profiles-router.", HTTPStatus.GATEWAY_TIMEOUT)
+        return None
+
+    def router_status(self) -> dict:
+        try:
+            return json.loads(self.config.router_status.read_text())
+        except (OSError, ValueError):  # it has not looked yet
+            return {}
+
+    def router_view(self) -> dict:
+        """For the page Router: where the app is found from either side, how the internet comes in, and the Wi-Fi."""
+        found = self.router_status()
+        front, heard = found.get("front"), (found.get("wifi") or {}).get("at") or 0
+        return {"crowded": [] if heard > time.time() - LISTENED_SECONDS else self.signs.full_bands(time.monotonic()),
+                "inside": [f"http://{self.config.lan.ip}:{self.config.port}"],
+                "outside": [f"http://{front.partition('/')[0]}:{self.config.port}"] if front and found.get("open") else [],
+                "doing": self.router_does(found), "doing_for": int(time.time() - found["doing"]["since"]) if self.router_does(found) else 0, **{key: found.get(key) for key in ("wifi", "uplink", "said")}}
+
+    def router_does(self, found: dict) -> str | None:
+        doing = found.get("doing")
+        return doing["what"] if doing and doing["since"] > time.time() - DOING_SECONDS else None
+
+    def start_on_router(self, request: dict) -> None:
+        """What takes long, or cuts this app off. The page sees in the router's status what comes of it."""
+        if self.router_does(self.router_status()):
+            raise UserError("The router is still busy with something else. Try again in a minute.", HTTPStatus.CONFLICT)
+        said = self.ask_router(request, ANSWER_SECONDS)
+        if not said["ok"]:
+            raise UserError(said["text"], HTTPStatus.CONFLICT)
 
     # What the pages show
 
@@ -1492,8 +1564,8 @@ class Modes:
                     "default": self.default, "devices": devices[:-1], "others": devices[-1], "schedules_on": self.state["schedules_on"],
                     "schedule": self.state["schedule"], "internet_schedule": self.state["internet_schedule"],
                     "clock": time.localtime().tm_hour * 60 + time.localtime().tm_min, "strangers": strangers,
-                    "pairing": pairing, "problems": [*filter(None, [self.outside]), *self.problems.values()],
-                    "setup_url": f"http://{self.config.lan.ip}:{self.config.port}/setup", "protection": self.protection,
+                    "pairing": pairing, "problems": [*filter(None, [self.outside, self.signs.of_cable(time.monotonic())]), *self.problems.values()],
+                    "setup_url": f"http://{self.config.lan.ip}:{self.config.port}/setup", "router": self.router_view(), "protection": self.protection,
                     "changed": self.history.entries[-1:], "adguard": self.adguard_page(),
                     "installed": updates and {**updates["installed"], "newer": len(updates["newer"])}}
 
@@ -1649,6 +1721,9 @@ class Handler(BaseHTTPRequestHandler):
             "/api/schedules": lambda: modes.switch_schedules(bool(data["on"])),
             "/api/protection": lambda: modes.set_protection(bool(data["on"]), data.get("minutes")),
             "/api/devices/put": lambda: modes.put_device(data),
+            "/api/measure": lambda: modes.start_on_router({"do": "measure"}),
+            "/api/channels": lambda: modes.start_on_router({"do": "channels", "channels": data.get("channels")}),
+            "/api/uplink": lambda: modes.start_on_router({"do": "join", **{key: data.get(key) for key in ("name", "band", "password")}}),
             "/api/devices/remove": lambda: modes.remove_device(data.get("mac")),
             "/api/pairing/start": modes.start_pairing,
             "/api/pairing/stop": lambda: setattr(modes, "pairing", None),

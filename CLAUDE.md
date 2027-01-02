@@ -42,6 +42,10 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
 - When something fails, show the reason the system gives, in full.
 - Run `lab/update_test.py` after changing `app/updater.py`. A mistake there reaches every
   router that is updated.
+- `signs.py`, `radio.py`, `wifi.py` and `static/wifi.js` are the same as in `openwrt-parental-controls`, but for the names. Change both.
+- Run `lab/signs_test.py` after changing `app/signs.py`. It is to say nothing rather than something false.
+- Run `lab/radio_test.py` after changing `app/radio.py` or `app/wifi.py`.
+- `router.py` is root: it takes only what it knows, and checks it itself. What the router is set to is shown, and not changed without a person once a device is set up.
 - Nothing is looked for or installed unless a person taps it: it is their router.
 - Scripts for the router run in BusyBox: POSIX sh, no bash. `shellcheck app/install.sh app/*.init`.
 - The router's flash memory wears out: write a file only when it has changed.
@@ -70,6 +74,8 @@ addresses, MAC addresses, passwords, cookies or signed URLs. Examples use
   there, and goes back with a reason if it fails: `api()` in `app.js` does this for
   each tap. A page that waits for its first data says so.
   When the app cannot be reached, the line above every page says so (`drawStatus()`), and goes when it is back.
+  What takes the router longer than its answer goes into `JOBS`: that line names it, shows how far it is, and says how it ended,
+  also when the phone loses its connection meanwhile.
 - An error says what failed, whether anything was changed, and what to do. It stays
   until it is read, and offers to try again where that can help.
 - The internet switch must not wait for AdGuard, nor a profile for the firewall. A device's

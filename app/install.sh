@@ -53,7 +53,7 @@ echo '{"user": "adguard-profiles", "access": {"service": {"methods": ["event"]}}
 killall -HUP ubusd
 
 # What a new OpenWrt version keeps
-for kept in /opt/adguard-profiles/ /etc/init.d/adguard-profiles /etc/init.d/adguard-profiles-update /etc/rc.d/S95adguard-profiles /etc/rc.d/S96adguard-profiles-update /usr/share/acl.d/adguard-profiles.json; do
+for kept in /opt/adguard-profiles/ /etc/init.d/adguard-profiles /etc/init.d/adguard-profiles-router /etc/init.d/adguard-profiles-update /etc/rc.d/S94adguard-profiles-router /etc/rc.d/S95adguard-profiles /etc/rc.d/S96adguard-profiles-update /usr/share/acl.d/adguard-profiles.json; do
 	grep -qxF "$kept" /etc/sysupgrade.conf || echo "$kept" >>/etc/sysupgrade.conf
 done
 
@@ -62,7 +62,9 @@ trap 'rm -f "$updater"' EXIT
 wget -qO "$updater" "$source/app/updater.py" || fail "GitHub did not give the updater. Is the internet working?"
 python3 -B "$updater" newest
 [ -z "$new_password" ] || /etc/init.d/adguard-profiles password >/dev/null # not one from an earlier installation
-/etc/init.d/adguard-profiles-update start # from now on it waits for the app's requests
+for helper in adguard-profiles-router adguard-profiles-update; do # from now on they wait for the app's requests
+	/etc/init.d/$helper start
+done
 . /lib/functions/network.sh
 network_get_ipaddr address "$(uci -q get adguard-profiles.main.network || echo lan)"
 echo "Open http://$address:$(uci -q get adguard-profiles.main.port || echo 8080) and log in. The app's clock, which schedules follow, says $(date '+%H:%M %Z')."

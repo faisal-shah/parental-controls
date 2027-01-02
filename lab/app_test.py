@@ -41,6 +41,7 @@ sys.path.insert(0, str(ROOT / "app"))
 import activity
 import outside
 import server as server_app
+import signs
 
 APP = ROOT / "app" / "server.py"
 OUTSIDE, PASSWORD = "127.0.0.5", "correct horse battery"
@@ -80,10 +81,13 @@ class App:
         self.leases, self.neighbours, self.run = state / "leases", state / "arp", state / "run"
         self.neighbours.write_text("")
         self.run.mkdir()
-        self.wan = ""  # no look at the internet, which the lab does not have
+        self.look = "0"  # not at the internet, which the lab does not have
         ubus = state / "bin/ubus"
         ubus.parent.mkdir()
-        ubus.write_text(f'#!/bin/sh\necho "$@" >>{state}/ubus.log\n[ ! -e {state}/ubus-refuses ] || {{ echo "Permission denied" >&2; exit 4; }}\n'
+        self.around()
+        ubus.write_text(f'#!/bin/sh\n[ ! -e {state}/ubus-refuses ] || {{ echo "Permission denied" >&2; exit 4; }}\n'
+                        f'case "$*" in *profiles.router*) exec /usr/bin/python3 -B {ROOT}/lab/fake_router.py {self.run} ;; esac\n'
+                        f'echo "$@" >>{state}/ubus.log\n'
                         f'! grep -qs check {self.run}/request || rm {self.run}/request\n')
         ubus.chmod(0o755)
         self.nft, self.table = state / "bin/nft", state / "firewall/table"
@@ -100,6 +104,11 @@ class App:
         (self.net / "wl0/phy80211").mkdir()
         self.heard()
         self.start()
+
+    def around(self, **what: object) -> None:
+        """What router.py has seen."""
+        (self.run / "router-status.json").write_text(json.dumps({"front": "192.168.10.50/24", "open": True, "result": None, "said": None,
+                                                                 "wifi": {"at": None, "radios": [], "networks": [], "ways": []}, "uplink": {"name": None, "radio": None}} | what))
 
     def heard(self, **on: str) -> None:
         """The table of the kernel's bridge: on which port it last heard the MAC address of each of these."""
@@ -118,7 +127,8 @@ class App:
                "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": self.server.user,
                "ADGUARD_PASSWORD": self.server.password, "LAN": "127.0.1.1/24",
                "APP_PASSWORD": PASSWORD, "PROFILES": str(self.profiles),
-               "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours), "NETWORK_DEVICES": str(self.net), "WAN_DEVICE": self.wan,
+               "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours), "NETWORK_DEVICES": str(self.net), "WAN_DEVICE": "wan", "LOOK_OUTSIDE": self.look,
+               "ROUTER_STATUS": str(self.run / "router-status.json"), "ROUTER_REQUEST": str(self.run / "router-request"),
                "APP_STATUS": str(self.state / "status.json"), "APP_REQUEST": str(self.run / "request"), "APP_PORT": str(self.port)}
 
     def start(self) -> None:
@@ -946,7 +956,7 @@ def no_internet(app: App) -> None:
     """What is wrong in each case: lab/outside_test.py."""
     print("The router has no internet")
     app.stop()
-    app.wan = "wan"
+    app.look = "1"
     app.start()
     said = until = None
     for until in range(40):
@@ -960,7 +970,7 @@ def no_internet(app: App) -> None:
     said = app.call("/api/state")[1]["problems"]
     check("and with the cable in, it no longer says that", outside.NO_CABLE not in said, said)
     app.stop()
-    app.wan = ""
+    app.look = "0"
     app.start()
 
 
@@ -998,7 +1008,102 @@ def updates(app: App) -> dict:
     return status
 
 
+def router_shots(app: App, page: object, shot: object) -> None:
+    page.click("#to-the-router")
+    page.wait_for_selector("#router a")
+    links = page.eval_on_selector_all("#router a", "all => all.map(a => a.href)")
+    check("the page of the router has every address", links == [f"http://127.0.1.1:{app.port}/", f"http://192.168.10.50:{app.port}/", f"http://127.0.0.1:{app.server.http_port}/", "http://127.0.0.1/"], links)
+    shot("router")
+    page.emulate_media(color_scheme="dark")
+    page.set_viewport_size({"width": 320, "height": 640})
+    shot("router-small-dark")
+    page.emulate_media(color_scheme="light")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.click("#leave-router")
+
+
+def wifi_shots(app: App, page: object, shot: object) -> None:
+    said, ended = (lambda text, place=place: page.wait_for_selector(f"{place}:has-text(\"{text}\")", timeout=30000) for place in ("#router", "#toast"))
+    at = lambda text: page.wait_for_selector(f"#status.job:has-text('{text}')", timeout=1500)  # soon after the tap
+    page.click("#to-the-router")
+    page.wait_for_selector("#measure")
+    shot("wifi-not-yet")
+    (app.run / "slow").write_text("")
+    page.click("#measure")
+    at("Listening on the Wi-Fi channels")
+    page.wait_for_selector("#measure.busy:disabled")
+    page.wait_for_timeout(1200)
+    page.route("**/api/state", lambda route: route.abort())
+    page.evaluate("dispatchEvent(new Event('offline'))")
+    page.wait_for_timeout(2000)
+    check("while the Wi-Fi pauses, it is still what the router is at, and no error", page.is_visible("#status.job") and not page.inner_text("#toast"), page.inner_text("#status"))
+    shot("wifi-listening")
+    page.unroute("**/api/state")
+    page.wait_for_selector(".air", timeout=30000)
+    ended("The router has listened")
+    check("then the line is gone", not page.is_visible("#status"))
+    (app.run / "slow").unlink()
+    check("each radio has a graph and a suggestion", page.eval_on_selector_all("[data-channel]", "all => all.map(b => b.textContent)") == ["Use channel 11", "Use channel 149"],
+          page.eval_on_selector_all("[data-channel]", "all => all.map(b => b.textContent)"))
+    shot("wifi")
+    page.emulate_media(color_scheme="dark")
+    page.set_viewport_size({"width": 320, "height": 640})
+    shot("wifi-small-dark")
+    page.emulate_media(color_scheme="light")
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.click("#all-channels")
+    at("Changing the channel")
+    ended("The channel is changed")
+    said("Channel 149 is a good choice")
+    said("Channel 11 is a good choice")
+    page.select_option("[data-radio=radio0]", "6")
+    said("I suggest channel 11")
+    page.select_option("#way", label="By Wi-Fi: House, strong")
+    page.wait_for_selector("#join")
+    shot("wifi-join")
+    page.fill("#way-password", "short")
+    page.click("#join .main")
+    page.wait_for_selector("#way-error:has-text('8 to 63')")
+    (app.run / "wrong-password").write_text("")
+    page.fill("#way-password", "not this one")
+    page.click("#join .main")
+    at("Trying the other way")
+    ended("did not let this router in")
+    said("did not let this router in")
+    shot("wifi-refused")
+    (app.run / "wrong-password").unlink()
+    page.select_option("#way", label="By Wi-Fi: House, strong")
+    page.fill("#way-password", "the right one")
+    page.click("#join .main")
+    ended("The internet now comes by the Wi-Fi House")
+    said("It is joined to the router in front")
+    shot("wifi-joined")
+    check("no password of the Wi-Fi is told to the page", "the right one" not in json.dumps(app.call("/api/state")[1]))
+    page.select_option("#way", "cable")
+    page.click("#by-cable")
+    ended("The internet now comes by cable")
+    page.click("#leave-router")
+
+
+def notice_shots(app: App, page: object, shot: object) -> None:
+    """When these are true: lab/signs_test.py."""
+    page.route("**/api/state", lambda route: route.fulfill(json=app.call("/api/state")[1] | {"problems": [signs.SLOW.format(100), signs.OUT.format(4, "19:40")],
+                                                           "router": app.call("/api/state")[1]["router"] | {"crowded": ["2g", "5g"]}}))
+    page.wait_for_selector("#bell:has-text('3')", timeout=30000)
+    page.click("#to-notices")
+    page.wait_for_selector("#to-air")
+    check("bad signs are notifications", "only 100 Mbit/s" in page.inner_text(".notice") and "slow on 2.4 GHz and 5 GHz" in page.inner_text("#notices"), page.inner_text("#notices"))
+    shot("notices-signs")
+    page.click("#to-air")
+    page.unroute("**/api/state")
+    page.wait_for_selector("#router:not([hidden])")
+    page.wait_for_selector("#toast:has-text('The router has listened')", timeout=30000)
+    page.click("#leave-router")
+    page.click("#leave-notices")
+
+
 def password_shots(page: object, shot: object) -> None:
+    page.click("#to-the-router")
     page.click("#change-password")
     fields = ("#old-password", "#new-password", "#same-password")
 
@@ -1018,9 +1123,10 @@ def password_shots(page: object, shot: object) -> None:
     page.click("#change-password")
     attempt("abcdef", PASSWORD, PASSWORD)
     page.wait_for_selector("dialog:not([open])", state="attached")
+    page.click("#leave-router")
 
 
-def notice_shots(app: App, page: object, shot: object) -> None:
+def bell_shots(app: App, page: object, shot: object) -> None:
     print("Notifications, in a browser")
     said = []
     page.route("**/api/state", lambda route: route.fulfill(json=app.call("/api/state")[1] | {"problems": said}))
@@ -2034,7 +2140,7 @@ def shots(app: App, folder: Path, status: dict) -> None:
                                     has_touch=True, is_mobile=True)
         page = phone.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
-        page.on("console", lambda m: m.type == "error" and not re.search("40[01]|502|ERR_FAILED", m.text)
+        page.on("console", lambda m: m.type == "error" and not re.search("40[019]|502|ERR_FAILED", m.text)
                 and "CONNECTION_REFUSED" not in m.text and errors.append(m.text))
 
         def shot(name: str) -> None:
@@ -2192,10 +2298,10 @@ def shots(app: App, folder: Path, status: dict) -> None:
         shot("phone-home")
         page.screenshot(path=folder / "phone-home-full.png", full_page=True)
         lost_shots(page, shot)
+        bell_shots(app, page, shot)
+        router_shots(app, page, shot)
+        wifi_shots(app, page, shot)
         notice_shots(app, page, shot)
-        port = app.server.http_port
-        check("another opens the router's", page.get_attribute("#to-router", "href") == "http://127.0.0.1/", page.get_attribute("#to-router", "href"))
-        check("a button opens AdGuard's own pages", page.get_attribute("#to-adguard", "href") == f"http://127.0.0.1:{port}/", page.get_attribute("#to-adguard", "href"))
         page.locator(".device .name").first.click()
         shot("one-profile")
         page.click("#one [data-edit]")

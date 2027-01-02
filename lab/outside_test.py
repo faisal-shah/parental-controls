@@ -67,7 +67,7 @@ def main() -> int:
         (net / "wan").mkdir(parents=True)
         (proc / "net").mkdir(parents=True)
         carrier, route, six, uptime = net / "wan/carrier", proc / "net/route", proc / "net/ipv6_route", proc / "uptime"
-        at = outside.Places("wan", udp.getsockname(), net, proc, f"http://127.0.0.1:{page.server_port}/", page.server_address)
+        at = outside.Places("wan", None, udp.getsockname(), net, proc, f"http://127.0.0.1:{page.server_port}/", page.server_address)
         closed = socket.create_server(("127.0.0.1", 0))
         nobody = closed.getsockname()
         closed.close()
@@ -92,6 +92,7 @@ def main() -> int:
         six.write_text(f"{'0' * 32} 00 {'0' * 32} 00 {'0' * 32} ffffffff 00000001 00000000 00200200       lo\n")
         check("nor an IPv6 one", outside.look(at) == outside.NO_ADDRESS)
         six.write_text(six.read_text() + f"{'0' * 32} 00 {'0' * 32} 00 fe80{'0' * 27}1 00000400 00000001 00000000 00000003      wan\n")
+        check("the Wi-Fi in front does not let it in", outside.look(replace(at, joined="Home")) == outside.NOT_JOINED.format("Home"))
         check("only an IPv6 one", outside.look(at) == outside.ONLY_IPV6)
         well()
         for Page.status in (200, 302, 511):

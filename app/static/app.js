@@ -29,7 +29,7 @@ async function send(path, body, seconds = 20) {
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}});
   } catch (error) {
     throw Object.assign(new Error(error.name === "TimeoutError" ? `The app did not answer within ${seconds} seconds. Its machine may be busy.`
-      : "Cannot reach the app. Check that this device is on the home Wi-Fi. If it is, the app's machine may be off or starting."), {status: 0});
+      : "Cannot reach the app. Check that this device is on the home Wi-Fi. If it is, the router may be off or starting."), {status: 0});
   }
   const data = await reply.json().catch(() => null);
   if (!reply.ok) throw Object.assign(new Error(data?.error || `The app sent something unexpected (${reply.status}). Open this page again.`), {status: reply.status});
@@ -151,7 +151,7 @@ let reading = false;
 const SHOWS_OPEN = CSS.supports("selector(select:open)");
 const choosing = () => reading && (!SHOWS_OPEN || Boolean(document.querySelector("select:open")));
 for (const how of ["focusin", "pointerdown", "keydown"])  // one that has the focus already can be opened again
-  document.addEventListener(how, e => { reading = e.target.matches("select[data-set]"); });
+  document.addEventListener(how, e => { reading = e.target.matches("select"); });
 document.addEventListener("focusout", () => { reading = false; });
 // What had the focus gets it again. No person opens the list by this.
 const refocus = el => { el?.focus({preventScroll: true}); reading = false; };
@@ -220,6 +220,8 @@ function protectionText({on, until}) {
   return until ? `Off for every device until ${timeOf(until)}` : "Off for every device";
 }
 
+const adguardAddress = () => state.adguard.startsWith(":") ? `http://${location.hostname}${state.adguard}/` : state.adguard;
+
 function draw() {
   drawBell();
   const {devices, others, strangers} = state;
@@ -240,8 +242,6 @@ function draw() {
     <ul class="rows">${strangers.map(d => `<li>${linkArt(d.link)}<div><b>${esc(d.name || "Unnamed device")}</b><small>${[linkText(d.link), d.ip].filter(Boolean).map(esc).join(" · ")}</small></div>
       <button class="plain" data-stranger="${esc(d.mac)}">Set up</button></li>`).join("")}</ul>` : "";
   const {installed} = state;
-  $("to-adguard").href = state.adguard.startsWith(":") ? `http://${location.hostname}${state.adguard}/` : state.adguard;
-  $("to-router").href = `http://${location.hostname}/`;
   $("about").hidden = !installed;
   if (installed) $("about").innerHTML = `Version ${installed.number}${installed.newer ? ". <b>Update available</b>" : ""}`;
   if (focus && document.activeElement === document.body) refocus($(focus));
@@ -257,6 +257,8 @@ function show(next) {
   $("loading").hidden = true;
   $("login").hidden = true;
   $("app").hidden = false;
+  follow(state.router);
+  drawStatus();
   if (working) return;  // drawing would undo what another button shows until it has its answer. The last one draws
   draw();
   if (first) route();
@@ -296,6 +298,7 @@ async function act(path, body, done, before = closings) {
     show(now);
     late = closings !== before;
     done?.();
+    if (job) refresh();
     return true;
   } catch (error) {
     if (state) show(state);  // with what others brought in the meantime
@@ -563,6 +566,8 @@ document.addEventListener("click", e => {
   else if (b.id === "to-library") goTo("profiles");
   else if (b.id === "to-history") goTo("history");
   else if (b.id === "to-notices") goTo("notices");
+  else if (b.id === "to-the-router") goTo("router");
+  else if (b.id === "to-air") act("measure", {}, () => goTo("router"));
   else if (b.id === "about") updateSheet();
   else if (b.id === "change-password") passwordSheet();
   else if (b.id === "log-out") api("logout", {}).then(askLogin, failed);
@@ -848,6 +853,7 @@ async function updateSheet() {
 }
 
 function askLogin() {
+  job = null;
   if ($("sheet").open) closeSheet();
   state = null;
   drawn = "";
@@ -872,8 +878,33 @@ $("login").onsubmit = async e => {
 
 // One line above whatever page is open. It is there only while there is something to say.
 let next = 0, lost = null;  // since when the app does not answer, and why
+let job = null;  // what the router is at, and since when. The connection may go meanwhile, and that is not an error
+const JOBS = {  // how to say it, and how many seconds it usually takes
+  measure: ["Listening on the Wi-Fi channels. The Wi-Fi may pause for some seconds.", 25],
+  channels: ["Changing the channel. The Wi-Fi comes back by itself.", 20],
+  join: ["Trying the other way to the internet. If it does not work, all goes back by itself.", 60],
+};
+
+// Called with each new state: starts the line for something that takes long, and says how it ended.
+function follow({doing, doing_for, said}) {
+  if (doing) job = job?.what === doing ? job : {what: doing, since: Date.now() - 1000 * doing_for};
+  else if (job) {
+    job = null;
+    if (said?.ok) toast(said.text);
+    else failed(new Error(said?.text || "That did not finish, and the router does not say why. Look under Router how it is now."));
+  }
+}
 
 function drawStatus() {
+  const [says, takes] = JOBS[job?.what] || [], gone = job ? (Date.now() - job.since) / 1000 : 0, atWork = job && gone < 2.5 * takes;
+  $("status").classList.toggle("job", !!atWork);
+  if (atWork) {
+    if ($("status").textContent === says) return;  // the bar goes on
+    $("status").style.setProperty("--for", `${takes}s`);
+    $("status").style.setProperty("--gone", `${-gone}s`);
+    $("status").textContent = says;
+    return;
+  }
   const text = !lost ? "" : Date.now() - lost.since < 12000 ? "Looking for the app" : `${lost.why} Trying again.`;
   if ($("status").textContent !== text) $("status").textContent = text;
 }
@@ -893,7 +924,7 @@ async function refresh() {
   }
   drawStatus();
   clearTimeout(next);  // two may have run at once
-  next = setTimeout(refresh, state?.pairing ? 1500 : lost ? 2500 : 10000);
+  next = setTimeout(refresh, state?.pairing || job ? 1500 : lost ? 2500 : 10000);
 }
 for (const change of ["online", "offline"]) window.addEventListener(change, () => refresh());
 const said = sessionStorage.getItem("said");

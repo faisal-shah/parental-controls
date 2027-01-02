@@ -10,6 +10,10 @@ function notices() {
   const all = state.problems.map(esc);
   if (Math.min(apart, 1440 - apart) > 10)
     all.push(`The app's clock says ${dayTime(state.clock)} and this device says ${dayTime(nowMinutes())}. Schedules follow the app's clock.`);
+  const {crowded, doing} = state.router;
+  if (crowded.length)
+    all.push(`Other Wi-Fi networks nearby fill the air most of the time, so this router's Wi-Fi is slow on ${crowded.map(b => BANDNAMES[b]).join(" and ")}. Another channel may be better.
+      <button class="plain" id="to-air"${doing ? " disabled" : ""}>Find the best channel</button>`);
   return all;
 }
 

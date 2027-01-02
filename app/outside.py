@@ -17,6 +17,8 @@ STARTING = 180  # seconds
 WAIT = 5
 
 NO_CABLE = "There is no internet: the router's port for it, marked WAN or Internet, has no cable, or the box at the other end is off. Push both ends in until they click."
+NOT_JOINED = ("There is no internet: this router cannot join the Wi-Fi {}. Is the box that makes it on? If its password was changed, open Router at the foot of the main page, "
+              "choose that Wi-Fi again and type the new one.")
 NO_ADDRESS = ("There is no internet: the box at the other end of the cable gives this router no address. Take that box's power out for a minute, plug it in "
               "and wait until it is ready. If that does not help, put the cable into your internet company's router, not into the modem.")
 ONLY_IPV6 = ("Most sites do not open: your internet company gives this router only the new kind of address, IPv6. Put the cable into that company's "
@@ -36,6 +38,7 @@ NOT_YET = "The router has just started. The internet is there in a minute or two
 class Places:
     """Where to look."""
     device: str  # the router's port for the internet
+    joined: str | None  # the Wi-Fi by which the internet comes instead
     names: tuple[str, int]  # AdGuard, as the devices ask it
     devices: Path = Path("/sys/class/net")
     proc: Path = Path("/proc")
@@ -50,14 +53,17 @@ def look(at: Places) -> str:
 
 
 def on_router(at: Places) -> str:
+    plugged = False
     try:
         plugged = (at.devices / at.device / "carrier").read_text().strip() == "1"
     except OSError:  # switched off
-        plugged = False
-    if not plugged:
+        pass
+    if not plugged and not at.joined:
         return NO_CABLE
     if any(line.split()[1] == "00000000" for line in (at.proc / "net/route").read_text().splitlines()[1:]):
         return ""
+    if at.joined:
+        return NOT_JOINED.format(at.joined)
     six = at.proc / "net/ipv6_route"
     routes = [line.split() for line in six.read_text().splitlines()] if six.exists() else []
     return ONLY_IPV6 if any(r[0] == "0" * 32 and r[1] == "00" and r[-1] != "lo" for r in routes) else NO_ADDRESS

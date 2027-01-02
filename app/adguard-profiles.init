@@ -82,8 +82,11 @@ password() {
 }
 
 remove() {
-	/etc/init.d/adguard-profiles-update stop
-	/etc/init.d/adguard-profiles-update disable
+	local helper
+	for helper in adguard-profiles-router adguard-profiles-update; do
+		/etc/init.d/$helper stop
+		/etc/init.d/$helper disable
+	done
 	stop
 	disable
 	with_settings server remove || {
@@ -92,6 +95,6 @@ remove() {
 		return 1
 	}
 	sed -i '\|adguard-profiles|d' /etc/sysupgrade.conf
-	rm -f /etc/init.d/adguard-profiles /etc/init.d/adguard-profiles-update /usr/share/acl.d/adguard-profiles.json
+	rm -f /etc/init.d/adguard-profiles /etc/init.d/adguard-profiles-router /etc/init.d/adguard-profiles-update /usr/share/acl.d/adguard-profiles.json
 	echo "Removed. Every device follows AdGuard's own settings. app/install.sh brings the app back with its devices."
 }

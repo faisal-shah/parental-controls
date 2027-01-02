@@ -53,7 +53,7 @@ REPOSITORY = "faisal-shah/parental-controls"
 TAG = "app-"  # and the version's number
 ABOUT = "version.json"  # in a version's folder: its hash, number, time and what is new
 PARTS = ("app", "sites", "profiles.json")  # what the app needs of the repository
-SERVICES = ("adguard-profiles", "adguard-profiles-update")
+SERVICES = ("adguard-profiles", "adguard-profiles-router", "adguard-profiles-update")
 KEEP = 5  # versions, with the one that runs
 
 
@@ -113,7 +113,9 @@ class Router:
     def place(self, folder: Path) -> None:
         """Put the version's services where OpenWrt starts them."""
         for name in SERVICES:
-            service, text = Path("/etc/init.d", name), (folder / f"app/{name}.init").read_text()
+            if not (source := folder / f"app/{name}.init").exists():  # a version from before this service
+                continue
+            service, text = Path("/etc/init.d", name), source.read_text()
             if not service.exists() or service.read_text() != text:
                 write(service, text, 0o755)
             self.run(str(service), "enable")
@@ -357,7 +359,7 @@ class Updater:
         while os.path.lexists(REQUEST):  # one may come during another
             self.status["doing"] = {"number": None, "since": int(time.time())}  # before the request goes, so that the page keeps waiting
             self.save()
-            request = take_request()
+            request = take_request(REQUEST)
             try:
                 self.carry_out(request)
             except Exception as exc:  # whatever it is, the page waits for the end
@@ -382,22 +384,25 @@ class Updater:
 
     def ready(self) -> None:
         self.look()
+        # Once, for the routers on version 44, whose updater does not know this service. To be deleted in the next version.
+        self.router.place(CURRENT.resolve())
+        self.router.run("/etc/init.d/adguard-profiles-router", "start")
 
 
-def take_request() -> dict:
+def take_request(place: Path) -> dict:
     """The app's request, removed. The app may write anything here: follow no link,
     read little, and let carry_out() accept only what it knows."""
     try:
-        handle = os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        handle = os.open(place, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
-        clear_request()
+        clear_request(place)
         return {}
     try:
         data = os.read(handle, 1000)
     except OSError:  # a folder
         data = b""
     os.close(handle)
-    clear_request()
+    clear_request(place)
     try:
         request = json.loads(data)
     except ValueError:
@@ -405,11 +410,11 @@ def take_request() -> dict:
     return request if isinstance(request, dict) else {}
 
 
-def clear_request() -> None:
-    if REQUEST.is_dir() and not REQUEST.is_symlink():
-        shutil.rmtree(REQUEST)
+def clear_request(place: Path) -> None:
+    if place.is_dir() and not place.is_symlink():
+        shutil.rmtree(place)
     else:
-        REQUEST.unlink(missing_ok=True)
+        place.unlink(missing_ok=True)
 
 
 def main() -> int:
