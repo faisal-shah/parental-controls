@@ -5,8 +5,7 @@
 #
 #   sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/main/app/install.sh)"
 #
-# The first time it asks for one password, for the app, AdGuard's pages and the router
-# itself. It can be run again at any time.
+# The first time it asks for a PIN for the app. It can be run again at any time.
 set -e
 
 fail() {
@@ -29,6 +28,18 @@ if ! uci -q get adguard-profiles.main.adguard_password >/dev/null; then
 	uci set adguard-profiles.main.adguard_password="$(hexdump -vn 24 -e '/1 "%02x"' /dev/urandom)"
 	uci commit adguard-profiles
 fi
+while ! uci -q get adguard-profiles.main.password >/dev/null; do
+	printf 'A PIN for the app, 6 digits: '
+	IFS= read -r pin || fail "No PIN, so nothing is installed."
+	case $pin in
+	[0-9][0-9][0-9][0-9][0-9][0-9])
+		uci set adguard-profiles.main.password="$pin"
+		uci commit adguard-profiles
+		new_pin=1
+		;;
+	*) echo "It needs 6 digits." ;;
+	esac
+done
 chmod 600 /etc/config/adguard-profiles
 
 # The app is a user without rights. It may tell the updater that it left a request, and
@@ -52,7 +63,7 @@ trap 'rm -f "$updater"' EXIT
 wget -qO "$updater" "$source/app/updater.py" || fail "GitHub did not give the updater. Is the internet working?"
 python3 -B "$updater" newest
 python3 -B /opt/adguard-profiles/current/app/router.py adguard
-[ -s /opt/adguard-profiles/password ] || /etc/init.d/adguard-profiles password
+[ -z "$new_pin" ] || /etc/init.d/adguard-profiles pin >/dev/null # not one from an earlier installation
 for helper in adguard-profiles-router adguard-profiles-update; do # from now on they wait for the app's requests
 	/etc/init.d/$helper start
 done

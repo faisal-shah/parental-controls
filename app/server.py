@@ -108,7 +108,9 @@ class UserError(Exception):
         self.status = status
 
 
-PASSWORD_SECONDS = 60  # that a new password may take: AdGuard starts again for it
+PIN = re.compile("[0-9]{6}")  # for this app only, and easy to type. In the code and its files it is the password
+GUESSES, ALL_GUESSES = 8, 40  # wrong PINs from one address in five minutes, and from all together in an hour: a PIN is short, and addresses are easy to change
+PASSWORD_SECONDS = 60  # that another password may take: AdGuard starts again for it
 ANSWER_SECONDS = 20  # to say whether something will be done
 DOING_SECONDS = 150  # after this, what router.py does has ended, however it did
 LISTENED_SECONDS = 7 * 86400  # so long a person who has seen all channels is not told again that the air is full
@@ -129,7 +131,7 @@ class Config:
     adguard_user: str
     adguard_password: str
     lan: ipaddress.IPv4Interface  # this router in the children's network
-    password_file: Path
+    password: str
     state_file: Path
     port: int
     profiles_file: Path
@@ -150,14 +152,14 @@ class Config:
     @classmethod
     def from_env(cls) -> Config:
         env = os.environ
-        needed = ("ADGUARD_URL", "ADGUARD_USER", "ADGUARD_PASSWORD", "LAN")
+        needed = ("ADGUARD_URL", "ADGUARD_USER", "ADGUARD_PASSWORD", "LAN", "APP_PASSWORD")
         missing = [name for name in needed if not env.get(name)]
         if missing:
             raise SystemExit(f"these settings are missing: {', '.join(missing)}. Look at /etc/config/adguard-profiles")
         try:
             return cls(
                 env["ADGUARD_URL"].rstrip("/"), env["ADGUARD_USER"], env["ADGUARD_PASSWORD"],
-                ipaddress.IPv4Interface(env["LAN"]), Path(env.get("PASSWORD_FILE", router.PASSWORD)),
+                ipaddress.IPv4Interface(env["LAN"]), env["APP_PASSWORD"],
                 Path(env.get("APP_STATE", updater.STATE)), int(env.get("APP_PORT", "8080")),
                 Path(env.get("PROFILES", profiles.FILE)),
                 Path(env.get("APP_STATUS", updater.STATUS)), Path(env.get("APP_REQUEST", updater.REQUEST)),
@@ -302,7 +304,7 @@ def private(path: Path, how: int) -> int:
     """Open a file next to the state to write to it: `how` is os.O_TRUNC or os.O_APPEND. Never
     through a link, which root would follow to any file."""
     f = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | how, 0o600)
-    if os.geteuid() == 0:  # `service adguard-profiles password`; the app must still be able to use it
+    if os.geteuid() == 0:  # `service adguard-profiles pin`; the app must still be able to use it
         owner = path.parent.stat()
         os.fchown(f, owner.st_uid, owner.st_gid)
     return f
@@ -371,7 +373,7 @@ class Modes:
         self.failed_logins: dict[str, list[float]] = {}
         self.state = {"devices": [], "others": new_entry(OTHERS, OTHERS_NAME, self.default), "schedules_on": True,
                       "schedule": [], "internet_schedule": [], "managed": [], "tags": {}, "sessions": {}, "left": None,  # the storage that was free once AdGuard's log was emptied
-                      "password_changed": None, "network": None, "note": None, "own": copy.deepcopy(library.EMPTY),
+                      "password": None, "changed": {"adguard": None, "router": None}, "network": None, "note": None, "own": copy.deepcopy(library.EMPTY),
                       "kept": {kind: [] for kind in library.KINDS},  # see library.keep()
                       "seen": {}}  # what AdGuard was set to, and the version of this app: see look_at_adguard()
         self.stored = copy.deepcopy(self.state)  # what the file holds
@@ -1380,29 +1382,31 @@ class Modes:
                 raise UserError(f"Two devices have the address of this one, {ip}. Switch its Wi-Fi off and on, and try again.")
             pairing.update(ip=ip, mac=mac)
 
-    # Logging in, with the one password of this router: see passwords.py
+    # Logging in
 
     @property
     def password(self) -> str:
-        """Its hash, which router.py keeps for this app too."""
-        return self.config.password_file.read_text().strip()
+        """The one chosen in the app, or else the first one, in /etc/config/adguard-profiles."""
+        return self.state["password"] or self.config.password
 
     def check_password(self, ip: str, password: object, wrong: UserError) -> None:
         now = time.monotonic()
         with self.lock:
-            recent = [t for t in self.failed_logins.get(ip, []) if t > now - 300]
-            if len(recent) >= 8:
+            self.failed_logins = {who: kept for who, times in self.failed_logins.items() if (kept := [t for t in times if t > now - 3600])}
+            mine = self.failed_logins.get(ip, [])
+            if len([t for t in mine if t > now - 300]) >= GUESSES:
                 raise UserError("Too many tries. Wait five minutes.", HTTPStatus.TOO_MANY_REQUESTS)
-            self.failed_logins[ip] = [*recent, now]
-        if not passwords.fits(password, self.password):  # slow on purpose, so nobody waits for it but this one
-            raise wrong
-        with self.lock:
+            if sum(map(len, self.failed_logins.values())) >= ALL_GUESSES:
+                raise UserError("Too many wrong PINs were typed in this house. Wait an hour, or use a phone that is logged in.", HTTPStatus.TOO_MANY_REQUESTS)
+            if not hmac.compare_digest(str(password).encode(), self.password.encode()):
+                self.failed_logins[ip] = [*mine, now]
+                raise wrong
             self.failed_logins.pop(ip, None)
 
     def log_in(self, ip: str, password: object) -> str:
         now, token = time.time(), secrets.token_urlsafe(32)
-        self.check_password(ip, password, UserError("That password is not right", HTTPStatus.UNAUTHORIZED))
         with self.lock:
+            self.check_password(ip, password, UserError("That PIN is not right", HTTPStatus.UNAUTHORIZED))
             sessions = self.state["sessions"]
             for key in [k for k, ends in sessions.items() if ends < now]:
                 del sessions[key]
@@ -1413,26 +1417,48 @@ class Modes:
 
     def change_password(self, ip: str, data: dict) -> str:
         """Log every device out except this one, which gets a new session."""
-        old, new, token = data.get("password"), data.get("new"), secrets.token_urlsafe(32)
-        self.check_password(ip, old, UserError("The password you use now is not that one"))
-        if why := passwords.wrong(new):
-            raise UserError(f"The new password {why}")
-        said = self.ask_router({"do": "password", "old": old, "new": passwords.hashed(new)}, PASSWORD_SECONDS)
-        if not said["ok"]:
-            raise UserError(f"The password is as before: {said['text']}", HTTPStatus.INTERNAL_SERVER_ERROR)
+        new, token = data.get("new"), secrets.token_urlsafe(32)
         with self.lock:
-            self.state["password_changed"] = int(time.time())
+            self.check_password(ip, data.get("password"), UserError("The PIN you use now is not that one"))
+            if not isinstance(new, str) or not PIN.fullmatch(new):
+                raise UserError("The new PIN needs 6 digits")
+            before = self.state["password"], self.state["sessions"]
+            self.state["password"] = new
             self.state["sessions"] = {self.session(token): int(time.time() + SESSION_SECONDS)}
-            with contextlib.suppress(OSError):
+            try:
                 self.save()
+            except OSError as exc:
+                self.state["password"], self.state["sessions"] = before
+                raise UserError(f"The PIN is as before: the router could not save it ({exc.strerror})", HTTPStatus.INTERNAL_SERVER_ERROR) from exc
         return token
+
+    def change_other_password(self, ip: str, of: object, typed: object, new: object) -> None:
+        """Of AdGuard's pages, with this app's PIN, or of the router, with the one it has now. router.py does it."""
+        if of not in self.state["changed"]:
+            raise UserError("There is no such password")
+        if of == "adguard":
+            self.check_password(ip, typed, UserError("The PIN is not that one"))
+        if why := passwords.wrong(new, of):
+            raise UserError(f"The new password {why}")
+        said = self.ask_router({"do": "password", "of": of, "old": str(typed), "new": passwords.hashed(new)}, PASSWORD_SECONDS)
+        if not said["ok"]:
+            raise UserError(f"{said['text']}. Nothing was changed.")
+        with self.lock:
+            self.state["changed"][of] = int(time.time())
+            with contextlib.suppress(OSError):  # it is changed; only the history does not say so
+                self.save()
 
     def logged_in(self, token: str) -> bool:
         return self.state["sessions"].get(self.session(token), 0) > time.time()
 
     def session(self, token: str) -> str:
-        """What is kept of a session. With another password, none is valid."""
+        """What is kept of a session. With another PIN, none is valid."""
         return hmac.new(self.password.encode(), token.encode(), "sha256").hexdigest()
+
+    def forget_password(self) -> None:
+        """Back to the one in /etc/config/adguard-profiles."""
+        self.state["password"] = None
+        self.save()
 
     def log_out(self, token: str) -> None:
         with self.lock:
@@ -1734,6 +1760,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/schedules": lambda: modes.switch_schedules(bool(data["on"])),
             "/api/protection": lambda: modes.set_protection(bool(data["on"]), data.get("minutes")),
             "/api/devices/put": lambda: modes.put_device(data),
+            "/api/other-password": lambda: modes.change_other_password(ip, data.get("of"), data.get("password"), data.get("new")),
             "/api/network": lambda: modes.move_network(data.get("to")),
             "/api/measure": lambda: modes.start_on_router({"do": "measure"}),
             "/api/channels": lambda: modes.start_on_router({"do": "channels", "channels": data.get("channels")}),
@@ -1821,7 +1848,7 @@ class Server(ThreadingHTTPServer):
 
 def main() -> int:
     action = sys.argv[1:]
-    if action not in ([], ["check"], ["remove"]):
+    if action not in ([], ["check"], ["remove"], ["forget-pin"]):
         print(__doc__, file=sys.stderr)
         return 2
     config = Config.from_env()
@@ -1838,6 +1865,10 @@ def main() -> int:
             modes.leave_adguard()
         except UserError as exc:
             raise SystemExit(str(exc)) from exc
+        return 0
+    if action == ["forget-pin"]:
+        BY.set("On the router")
+        modes.forget_password()
         return 0
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     threading.stack_size(THREAD_STACK)

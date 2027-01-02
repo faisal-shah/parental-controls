@@ -32,7 +32,7 @@ import app_test
 from app_test import IPAD, LAPTOP, PASSWORD, PHONE, App
 
 # What ends the walk, or needs a file or another person
-LEAVE_OUT = "#log-out, #change-password, #about, [href], [data-close], #start-pairing"
+LEAVE_OUT = "#log-out, [data-key], #about, [href], [data-close], #start-pairing"
 LOOK = """async () => {
   const fair = await (await fetch('/api/state')).json(), wrong = [], seen = {};
   if (fair.error) return ['the app says ' + fair.error];
@@ -83,7 +83,6 @@ def walk(app: App, seed: int, steps: int) -> int:
         page.on("dialog", lambda d: d.accept())
         page.goto(f"http://127.0.0.1:{app.port}/")
         page.fill("#password", PASSWORD)
-        page.click("#login button")
         page.wait_for_selector(".device")
 
         def rest(seconds: float) -> None:

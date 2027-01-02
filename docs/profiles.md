@@ -15,7 +15,7 @@ Profiles and services come from two places:
 | | Where | Who changes it |
 |---|---|---|
 | Built in | `profiles.json` and `sites/`, with each version of the app | Whoever pushes to the repo. The app shows them and copies them |
-| Your own | The app's state on the router | Anyone with the app's password, on its *Profiles* page |
+| Your own | The app's state on the router | Anyone with the app's PIN, on its *Profiles* page |
 
 The app knows nothing about any built-in profile beyond `profiles.json`: rename them,
 change them, add or remove some.

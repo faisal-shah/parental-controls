@@ -199,11 +199,12 @@ def library(old: dict, new: dict, names: Callable[[dict, str], dict[str, str]]) 
 def access(old: dict, new: dict) -> list[Change]:
     if old["network"] and old["network"] != new["network"]:
         return [("The network", f"{old['network']} → {new['network']}", ""), *access(old | {"network": None}, new)]
-    if old["password_changed"] != new["password_changed"]:  # which ends all sessions, and starts one
-        return [("Password", "Changed", "")]
+    if old["password"] != new["password"]:  # which ends all sessions, and starts one
+        return [("PIN", "Changed" if new["password"] else "Set back to the first one", "")]
+    others = [(text, "Changed", "") for of, text in (("adguard", "AdGuard's password"), ("router", "The router's password")) if old["changed"][of] != new["changed"][of]]
     there, gone = new["sessions"].keys() - old["sessions"].keys(), old["sessions"].keys() - new["sessions"].keys()
     ended = [key for key in gone if old["sessions"][key] > time.time()]
-    return [*[("This app", "Logged in", "")] * len(there), *[("This app", "Logged out", "")] * len(ended)]
+    return [*others, *[("This app", "Logged in", "")] * len(there), *[("This app", "Logged out", "")] * len(ended)]
 
 
 def adguard(old: dict, new: dict, services: dict[str, str]) -> list[Change]:

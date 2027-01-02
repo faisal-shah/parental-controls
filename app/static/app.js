@@ -488,29 +488,39 @@ function deviceSheet(device) {
     () => act("devices/remove", {mac: device.mac}, () => { closeSheet(); if (page() === PAGES.device && where().who === device.mac) goBack(); }));
 }
 
-function passwordSheet() {
-  const field = (id, label, use) => `<div class="field"><label for="${id}">${label}</label>
-    <input id="${id}" type="password" autocomplete="${use}" required></div>`;
-  sheet("Change password", `<form id="passwords" class="actions" novalidate>
-    ${field("old-password", "Password now", "current-password")}
-    ${field("new-password", "New password, at least 8 characters", "new-password")}
-    ${field("same-password", "New password again", "new-password")}
+const KEYS = {  // what can be changed: which one proves who asks, what the new one must be, and what to know
+  app: {title: "Change PIN", now: "PIN now", fresh: "New PIN, 6 digits", again: "New PIN again", fits: /^[0-9]{6}$/, wrong: "The new PIN needs 6 digits",
+    note: "Every other phone and browser is then logged out of this app.", done: "PIN changed", path: "password"},
+  adguard: {title: "Change AdGuard's password", now: "PIN of this app", fresh: "New password, at least 6 characters", again: "New password again", fits: /^.{6,}$/, wrong: "The new password needs at least 6 characters",
+    note: "For AdGuard's own pages. The user name there is admin. New websites do not open for some seconds while it changes.", done: "AdGuard's password changed", path: "other-password"},
+  router: {title: "Change the router's password", now: "The router's password now", fresh: "New password, at least 8 characters", again: "New password again", fits: /^.{8,}$/, wrong: "The new password needs at least 8 characters",
+    note: "For the router's own pages. The user name there is root. Write it down: this app cannot show it.", done: "The router's password changed", path: "other-password"},
+};
+
+function passwordSheet(of) {
+  const key = KEYS[of], pin = 'inputmode="numeric" maxlength="6"';
+  const field = (id, label, use, digits) => `<div class="field"><label for="${id}">${label}</label>
+    <input id="${id}" type="password" ${digits ? pin : 'maxlength="72"'} autocomplete="${use}" required></div>`;
+  sheet(key.title, `<form id="passwords" class="actions" novalidate>
+    ${field("old-password", key.now, of === "app" ? "current-password" : "off", of !== "router")}
+    ${field("new-password", key.fresh, "new-password", of === "app")}
+    ${field("same-password", key.again, "new-password", of === "app")}
     <p class="error" id="password-error" role="alert"></p>
-    <button class="main">Change password</button>
-    <p class="soft">It is then also the one for AdGuard and for the router's own pages, and every other phone and browser is logged out. New websites do not open for some seconds.</p></form>`);
+    <button class="main">${key.title}</button>
+    <p class="soft">${key.note}</p></form>`);
   $("passwords").onsubmit = async e => {
     e.preventDefault();
     const [password, wanted, again] = ["old-password", "new-password", "same-password"].map(id => $(id).value);
     const say = text => { if ($("password-error")) $("password-error").textContent = text; else toast(text); };
     say("");
-    if (!password) return say("Type the password you use now");
-    if (wanted.length < 8) return say("The new password needs at least 8 characters");
-    if (wanted !== again) return say("The two new passwords are not the same");
+    if (!password) return say(of === "router" ? "Type the password the router has now" : "Type the PIN you use now");
+    if (!key.fits.test(wanted)) return say(key.wrong);
+    if (wanted !== again) return say("The two new ones are not the same");
     const before = closings;
     try {
-      await api("password", {password, new: wanted});
+      await api(key.path, {of, password, new: wanted});
       if (closings === before) closeSheet();
-      toast("Password changed");
+      toast(key.done);
     } catch (error) {
       if (error.status === 401) askLogin();
       else say(error.message);
@@ -569,7 +579,7 @@ document.addEventListener("click", e => {
   else if (b.id === "to-the-router" || b.id === "to-clash") goTo("router");
   else if (b.id === "to-air") act("measure", {}, () => goTo("router"));
   else if (b.id === "about") updateSheet();
-  else if (b.id === "change-password") passwordSheet();
+  else if (b.dataset.key) passwordSheet(b.dataset.key);
   else if (b.id === "log-out") api("logout", {}).then(askLogin, failed);
 });
 
@@ -862,8 +872,13 @@ function askLogin() {
   $("login").hidden = false;
 }
 
+$("password").oninput = e => { if (e.target.value.length === 6) $("login").requestSubmit(); };
 $("login").onsubmit = async e => {
   e.preventDefault();
+  const button = $("login").querySelector("button");
+  if (button.disabled) return;  // the last digit sent it already
+  button.disabled = true;
+  button.classList.add("busy");
   $("login-error").textContent = "";
   try {
     await api("login", {password: $("password").value});
@@ -873,6 +888,11 @@ $("login").onsubmit = async e => {
     refresh();
   } catch (error) {
     $("login-error").textContent = error.message;
+    $("password").value = "";
+    $("password").focus();
+  } finally {
+    button.disabled = false;
+    button.classList.remove("busy");
   }
 };
 

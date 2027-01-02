@@ -55,8 +55,7 @@ follow it as it is.
 
 | On the router only | Holds |
 |---|---|
-| `/etc/config/adguard-profiles` | The app's own login to AdGuard, and optional settings |
-| `/opt/adguard-profiles/password`, AdGuard's settings, `/etc/shadow` | The one password, as a bcrypt hash |
+| `/etc/config/adguard-profiles` | The app's own login to AdGuard, its first PIN, and optional settings |
 | `/opt/adguard-profiles/state/` | Your devices, their profiles and schedules, the profiles and services you made, and the history of changes. The app writes it |
 | `/etc/adguardhome/`, `/opt/adguardhome/` | AdGuard's settings; its lists, history and statistics |
 
@@ -222,7 +221,7 @@ every device.
 sh -c "$(wget -qO- https://raw.githubusercontent.com/faisal-shah/parental-controls/main/app/install.sh)"
 ```
 
-It asks for one password, for the app, AdGuard's pages and the router's own (user name `root`), and says where to open it:
+It asks for a PIN for the app, and says where to open it:
 port 8080 of the router's address. Save that page to the phone's home screen. Until a
 device is set up there it follows AdGuard's own settings. [app/README.md](app/README.md)
 has the details.

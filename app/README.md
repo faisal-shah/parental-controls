@@ -26,8 +26,8 @@ A device's *mode*, in the code and the state, is the id of its profile.
 | `static/qr.js` | The QR code to add a device |
 | `install.sh`, `adguard-profiles.init`, `capabilities.json` | Installing, the service, and the one right it has |
 | `updater.py`, `adguard-profiles-update.init` | Updating and going back, from the page |
-| `router.py`, `adguard-profiles-router.init` | The router's own network and the password: what needs root, apart from the app |
-| `passwords.py` | The one password, and its hash |
+| `router.py`, `adguard-profiles-router.init` | The router's own network, and what else needs root, apart from the app |
+| `passwords.py` | The hashes of the passwords of AdGuard's pages and of the router |
 | `wifi.py`, `radio.py` | Used by `router.py`. The radios: listening, channels, and the Wi-Fi of the router in front; and the arithmetic of the suggestion |
 
 ## Install
@@ -42,6 +42,7 @@ and settings are called `adguard-profiles`. Settings are in `/etc/config/adguard
 | Option | |
 |---|---|
 | `adguard_user`, `adguard_password` | The app's own login to AdGuard |
+| `password` | The app's first PIN, 6 digits. One chosen in the app, with *Change PIN*, takes its place |
 | `adguard_url` | `http://127.0.0.1:3000` if left out |
 | `port` | 8080 |
 | `network` | `lan`: the OpenWrt network whose devices are filtered |
@@ -53,7 +54,7 @@ and settings are called `adguard-profiles`. Settings are in `/etc/config/adguard
 | Change a setting | `uci set adguard-profiles.main.port=8081; uci commit adguard-profiles; service adguard-profiles restart` |
 | Look at the settings and profiles for mistakes | `service adguard-profiles check` |
 | Update without the page | The installation, again |
-| Get in again after forgetting the password | `service adguard-profiles password` asks for another one |
+| Get in again after forgetting the PIN | `service adguard-profiles pin`: the first one is valid again, and shown |
 | Take the app out | `service adguard-profiles remove`. Every device follows AdGuard's own settings, as before the app. The devices are kept, and the installation brings them back; to forget them too, delete `/opt/adguard-profiles` and `/etc/config/adguard-profiles` |
 
 ## When something is wrong
@@ -119,15 +120,11 @@ as it does the updater. It accepts these:
 |---|---|
 | Look which networks there are | always |
 | Move the router's network | the new one is on its own list of free ones |
+| Change the password of AdGuard's pages | always. The app asks for the PIN |
+| Change the router's password | the request has the one it has now. So whoever knows the PIN, or takes over the app, cannot do it |
 | Listen on the Wi-Fi channels | always |
 | Change channels | they are among those that it found when it listened |
 | Get the internet by a Wi-Fi, or by cable | it heard that Wi-Fi. It goes back by itself if there is no internet |
-| Change the password | the request has the old password. So whoever takes over the app cannot do it |
-
-The password is kept only as a bcrypt hash, the same in `/opt/adguard-profiles/password`, AdGuard's settings and
-`/etc/shadow`. AdGuard has no way to change a login but its file, so it is stopped and started for that: no name is
-looked up for some seconds. The app's file is written last; after a power failure in between, both passwords open
-something, and changing it again puts all three right. Every session of the app ends with the old password.
 
 What it found is in `/var/run/adguard-profiles-router/status.json`; `logread -e python3` has its log.
 
@@ -250,15 +247,15 @@ after a restart of the router.
 ## History
 
 The clock icon at the top opens the last 500 changes: profiles and internet switched, timers, schedules,
-devices, profiles and services, logins, the password and the version of the app.
+devices, profiles and services, logins, the PIN, the passwords and the version of the app.
 
 - **Where from**: the device's name if it is on the router's own network, else its address and
-  kind, such as `192.168.10.20 (iPhone)`. Everyone uses the same password, so there is no name
+  kind, such as `192.168.10.20 (iPhone)`. Everyone uses the same PIN, so there is no name
   of a person. Otherwise it says *Timer*, *House schedule* or *Its own schedule*.
 - **Changes on AdGuard's own pages** appear as *In AdGuard*, within half a minute, without who
   made them: protection, filtering, blocked services, parental control, safe browsing, safe
   search, filter lists and custom rules. Those made while the app was stopped appear when it starts.
-- **Not in it**: other settings of AdGuard, such as its clients and DNS servers, and wrong passwords.
+- **Not in it**: other settings of AdGuard, such as its clients and DNS servers, and wrong PINs.
 - It is in `state/history.jsonl`, one line for each change, and in the router's backup.
 
 `compare()` in `history.py` finds the changes from the state before and after each save. A new
@@ -323,10 +320,12 @@ minute.
 - The page is plain HTTP, for a home network. Do not expose it to the internet.
 - The app runs as a user without rights. It cannot update itself, only ask
   `updater.py`, which takes nothing but a version from its own list.
-- One password. Eight wrong tries from an address lock
-  it out for five minutes. A login lasts 180 days on a device.
-- `/etc/config/adguard-profiles` holds the app's own login to AdGuard, which may change everything there. Only root can read it.
-  The one password is kept only as a hash. Changing it logs out every other device.
+- A PIN of six digits. Eight wrong tries from an address lock
+  it out for five minutes, and forty from all addresses together lock every login for an hour: at that rate, trying
+  all takes years. Who is logged in goes on. A login lasts 180 days on a device.
+- `/etc/config/adguard-profiles` holds the app's own login to AdGuard, which may change everything there, and the first PIN. Only root can read it.
+  A PIN chosen in the app is in the state file, which root and the app can read. Changing it logs out every other device.
+- The PIN opens this app, and can give AdGuard's pages another password. It does not open the router.
 - The setup page is open to every device. It only takes the code and
   shows the device its own profile.
 

@@ -1,5 +1,5 @@
 "use strict";
-// The router: where this app is found, the addresses of its network, and the one password. See router.py.
+// The router: where this app is found, the addresses of its network, the PIN and the passwords. See router.py.
 
 PAGES.router = {box: $("router"), load: () => { routerShown = ""; drawRouter(); }, update: drawRouter};
 let routerShown = "";
@@ -28,10 +28,11 @@ function drawRouter() {
         `<option value="${esc(n)}"${i ? "" : " selected"}>${esc(begins(n))}${i ? "" : " (now)"}</option>`).join("")}</select></div>
       <p class="soft">If the router in front has the same, this one changes to another by itself. The others in the list are free.</p></section>
     ${airSection(router)}
-    <section class="group"><h2>Password</h2>
-      <p>One for this app, for AdGuard's pages and for the router's own. There the user name is <b>root</b>.</p>
-      <button id="change-password" class="plain">Change password</button></section>
+    <section class="group"><h2>PIN and passwords</h2>
+      <p>The PIN opens this app. AdGuard and the router have pages of their own, each with its own password.</p>
+      <nav><button data-key="app" class="plain">Change PIN</button><button data-key="adguard" class="plain">Change AdGuard's password</button><button data-key="router" class="plain">Change the router's password</button></nav></section>
     <section class="group"><h2>For experts</h2>
+      <p>The user name of AdGuard is <b>admin</b>, and of the router's own pages <b>root</b>.</p>
       <nav><a class="plain" target="_blank" rel="noopener" href="${esc(adguardAddress())}">Open AdGuard</a><a class="plain" target="_blank" rel="noopener" href="http://${location.hostname}/">Open the router's own pages</a></nav></section>`;
 }
 

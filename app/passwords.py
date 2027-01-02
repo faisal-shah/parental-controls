@@ -1,6 +1,5 @@
-"""One password for the app, AdGuard's pages and the router's own. Each keeps the same bcrypt
-hash of it, which is what AdGuard and the router's login can both check. Nobody can turn a
-hash back into the password."""
+"""Passwords of AdGuard's pages and of the router, as the hashes that both keep. AdGuard takes only
+bcrypt, and has no page or API to change a login or add one."""
 
 from __future__ import annotations
 
@@ -9,7 +8,8 @@ import hmac
 import secrets
 import threading
 
-LEAST, MOST = 8, 72  # bcrypt looks at no more bytes than that
+LEAST = {"adguard": 6, "router": 8}  # characters; AdGuard may have the PIN
+MOST = 72  # bytes: bcrypt looks at no more
 LETTERS = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 COST = 10
 ONE = threading.Lock()  # crypt() answers in a place that all threads share
@@ -31,17 +31,17 @@ LIBRARY = library()
 
 def crypt(password: str, how: str) -> str:
     with ONE:
-        return (LIBRARY.crypt(password.encode(), how.encode()) or b"").decode()
+        return (LIBRARY.crypt(password.encode(errors="replace"), how.encode()) or b"").decode()
 
 
-def wrong(password: object) -> str:
+def wrong(password: object, of: str) -> str:
     """Why this cannot be a password, or nothing."""
-    if not isinstance(password, str) or len(password) < LEAST:
-        return f"needs at least {LEAST} characters"
-    if len(password.encode()) > MOST:
-        return f"can have at most {MOST} characters"
+    if not isinstance(password, str) or len(password) < LEAST[of]:
+        return f"needs at least {LEAST[of]} characters"
     if not password.isprintable():
         return "has a character that cannot be typed"
+    if len(password.encode()) > MOST:
+        return f"can have at most {MOST} characters"
     return ""
 
 
@@ -58,6 +58,4 @@ def is_hash(text: object) -> bool:
 
 
 def fits(password: object, kept: str) -> bool:
-    if wrong(password) or not is_hash(kept):
-        return False
-    return hmac.compare_digest(crypt(password, kept), kept)
+    return isinstance(password, str) and len(kept) > 12 and hmac.compare_digest(crypt(password, kept), kept)  # some answer "" to ""

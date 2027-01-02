@@ -107,7 +107,7 @@ internet.Firewall.run = lambda firewall, *args, given=None: Kernel.run(firewall,
 
 
 def config(test: agh.TestAGH, folder: Path) -> server.Config:
-    return server.Config(f"http://127.0.0.1:{test.http_port}", test.user, test.password, LAN, folder / "none", folder / "state.json", 80,
+    return server.Config(f"http://127.0.0.1:{test.http_port}", test.user, test.password, LAN, "271828", folder / "state.json", 80,
                          profiles.FILE, folder / "none", folder / "none", folder / "none", folder / "none")
 
 

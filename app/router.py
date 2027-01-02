@@ -2,7 +2,8 @@
 """What the app needs of the router and has no right to do itself. Runs as root, apart from it.
 
     router.py run        look which networks are around, move this one away from a clash, and do what the app asked for
-    router.py password   make the text on standard input the one password
+    router.py password adguard|router
+                         make the text on standard input the password of AdGuard's pages, or the router's own
     router.py adguard    let AdGuard answer at ADDRESS, and the app log in to it
 
 adguard-profiles-router.init starts `run` when a network comes up and when the app leaves
@@ -24,7 +25,6 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import grp
 import ipaddress
 import json
 import os
@@ -44,13 +44,12 @@ import wifi
 ADDRESS = "192.0.2.1"  # for documentation (RFC 5737), so no network has it. It is on the router's loopback device
 SETTINGS = "adguard-profiles"
 STATUS = Path("/var/run/adguard-profiles-router/status.json")  # in memory: this is written often
+SHADOW = Path("/etc/shadow")
 REQUEST = Path("/var/run/adguard-profiles/router-request")
 LOCK = Path("/var/lock/adguard-profiles-router")
-PASSWORD = updater.HOME / "password"
 MOVING = updater.HOME / "moving.json"
 JOINING = updater.HOME / "joining.json"
 STATE = updater.HOME / "state"  # the app's
-SHADOW = Path("/etc/shadow")
 CHOICES = [ipaddress.ip_network(f"{n}.0/24") for n in (*(f"192.168.{n}" for n in (73, 74, 83, 84, 93, 94, 113, 114)), "10.73.84", "172.29.73")]  # not what routers come with
 SETTLE = 30  # seconds, for this router to have its new address
 LISTEN = 1.5  # seconds, for answers from the other side of the house
@@ -79,12 +78,11 @@ def setting(name: str, default: str = "") -> str:
         return default
 
 
-def write(path: Path, text: str, mode: int, group: int = 0) -> None:
+def write(path: Path, text: str, mode: int) -> None:
     """The old text or the new, also after a power cut."""
     temporary = path.with_name(path.name + ".new")
     with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode), "w") as f:
         os.fchmod(f.fileno(), mode)
-        os.fchown(f.fileno(), 0, group)
         f.write(text)
         f.flush()
         os.fsync(f.fileno())
@@ -271,7 +269,10 @@ def look(before: str | None) -> dict:
     return found | {"free": [str(n) for n in free]}
 
 
-# The password
+# Passwords
+
+ADGUARD_LOGIN = "admin"  # for a person; the app has one of its own
+
 
 def adguard_file() -> Path:
     return Path(setting("adguardhome.config.config_file", "/etc/adguardhome/adguardhome.yaml"))
@@ -322,15 +323,19 @@ def running(name: str) -> bool:
     return subprocess.run(["pidof", name], capture_output=True, check=False).returncode == 0
 
 
+def root_hash(text: str) -> str:
+    return re.search(r"^root:([^:]*):", text, re.MULTILINE)[1]
+
+
 def with_root(text: str, kept: str) -> str:
     return re.sub(r"^root:[^:]*:[^:]*:", lambda _: f"root:{kept}:{int(time.time() // 86400)}:", text, count=1, flags=re.MULTILINE)
 
 
-def set_password(kept: str) -> None:
-    """The app's comes last: until then the old one is right there, and this can be tried again."""
-    change_adguard(lambda text: with_user(text, "root", kept))
-    write(SHADOW, with_root(SHADOW.read_text(), kept), 0o600)
-    write(PASSWORD, kept + "\n", 0o640, grp.getgrnam(SETTINGS).gr_gid)
+def set_password(of: str, kept: str) -> None:
+    if of == "adguard":
+        change_adguard(lambda text: with_user(text, ADGUARD_LOGIN, kept))
+    else:
+        write(SHADOW, with_root(SHADOW.read_text(), kept), 0o600)
 
 
 def unused() -> bool:
@@ -355,12 +360,15 @@ def carry_out(request: dict, seen: dict) -> tuple[str, Callable[[], object] | No
             if not to or around.clash(to):
                 raise RouterError("That one is not free any more. Choose another.")
             return f"Changing to {to}.", lambda: move(to) or f"The addresses are changed to {to}."
-        case {"do": "password", "old": str(old), "new": str(new)} if passwords.is_hash(new):
-            # The app could ask for this without a person: it must show that somebody typed the old one.
-            if not passwords.fits(old, PASSWORD.read_text().strip()):
-                raise RouterError("The password you use now is not that one")
-            set_password(new)
-            return "The password is changed.", None
+        case {"do": "password", "of": "adguard", "new": str(kept)} if passwords.is_hash(kept):
+            set_password("adguard", kept)
+            return "Changed.", None
+        case {"do": "password", "of": "router", "old": str(typed), "new": str(kept)} if passwords.is_hash(kept):
+            # Whoever takes over the app, or knows its PIN, must not get the router with it.
+            if not passwords.fits(typed, root_hash(SHADOW.read_text())):
+                raise RouterError("The router's password is not that one")
+            set_password("router", kept)
+            return "Changed.", None
         case {"do": "measure"}:
             return "Listening.", lambda: wifi.measure(run)
         case {"do": "channels", "channels": dict(wanted)}:
@@ -431,11 +439,11 @@ def main() -> int:
             match sys.argv[1:]:
                 case ["run"]:
                     work()
-                case ["password"]:
+                case ["password", ("adguard" | "router") as of]:
                     text = sys.stdin.readline().rstrip("\n")
-                    if why := passwords.wrong(text):
+                    if why := passwords.wrong(text, of):
                         raise RouterError(f"The password {why}.")
-                    set_password(passwords.hashed(text))
+                    set_password(of, passwords.hashed(text))
                 case ["adguard"]:
                     name, secret = setting(f"{SETTINGS}.main.adguard_user"), setting(f"{SETTINGS}.main.adguard_password")
                     kept = dict(re.findall(r"^ *- name: (.*)\n +password: (.*)\n", adguard_file().read_text(), re.MULTILINE)).get(name, "")

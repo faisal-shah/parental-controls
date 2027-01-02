@@ -45,7 +45,7 @@ import server as server_app
 import signs
 
 APP = ROOT / "app" / "server.py"
-OUTSIDE, PASSWORD = "127.0.0.5", "correct horse battery"
+OUTSIDE, PASSWORD = "127.0.0.5", "271828"
 IPAD = ("16:00:00:00:00:01", "127.0.1.11")
 LAPTOP = ("5c:00:00:00:00:02", "127.0.1.12")
 PHONE = ("5c:00:00:00:00:03", "127.0.1.13")
@@ -85,7 +85,6 @@ class App:
         self.look = "0"  # not at the internet, which the lab does not have
         ubus = state / "bin/ubus"
         ubus.parent.mkdir()
-        self.set_password(PASSWORD)
         self.around()
         ubus.write_text(f'#!/bin/sh\n[ ! -e {state}/ubus-refuses ] || {{ echo "Permission denied" >&2; exit 4; }}\n'
                         f'case "$*" in *profiles.router*) exec /usr/bin/python3 -B {ROOT}/lab/fake_router.py {self.run} ;; esac\n'
@@ -106,10 +105,6 @@ class App:
         (self.net / "wl0/phy80211").mkdir()
         self.heard()
         self.start()
-
-    def set_password(self, password: str) -> None:
-        """As router.py does."""
-        (self.run / "password").write_text(passwords.hashed(password) + "\n")
 
     def around(self, **what: object) -> None:
         """What router.py has seen."""
@@ -133,7 +128,7 @@ class App:
         return {"PATH": f"{self.state}/bin:/usr/bin", "NFT": str(self.nft), "PYTHONDONTWRITEBYTECODE": "1", "APP_STATE": str(self.state / "state.json"),
                "ADGUARD_URL": f"http://127.0.0.1:{self.server.http_port}", "ADGUARD_USER": self.server.user,
                "ADGUARD_PASSWORD": self.server.password, "LAN": "127.0.1.1/24",
-               "ADDRESS": "127.0.1.1", "PASSWORD_FILE": str(self.run / "password"), "ROUTER_STATUS": str(self.run / "router-status.json"),
+               "ADDRESS": "127.0.1.1", "APP_PASSWORD": PASSWORD, "ROUTER_STATUS": str(self.run / "router-status.json"),
                "ROUTER_REQUEST": str(self.run / "router-request"), "PROFILES": str(self.profiles),
                "LEASES": str(self.leases), "NEIGHBOURS": str(self.neighbours), "NETWORK_DEVICES": str(self.net), "WAN_DEVICE": "wan", "LOOK_OUTSIDE": self.look,
                "APP_STATUS": str(self.state / "status.json"), "APP_REQUEST": str(self.run / "request"), "APP_PORT": str(self.port)}
@@ -197,10 +192,10 @@ def run(server: agh.TestAGH, app: App) -> None:
     check("no state without logging in", app.call("/api/state")[0] == 401)
     check("no changes without logging in", app.call("/api/devices/put", {"mac": IPAD[0], "name": "X"})[0] == 401)
     check("nor any for the internet, before anything else", app.call("/api/modes", {"track": "internet", "changes": []})[0] == 401)
-    check("wrong password refused", app.call("/api/login", {"password": "wrong"})[0] == 401)
+    check("a wrong PIN is refused", app.call("/api/login", {"password": "wrong"})[0] == 401)
     check("a form post from another site is refused",
           app.call("/api/login", {"password": PASSWORD}, headers={"Content-Type": "text/plain"})[0] == 415)
-    check("right password accepted", app.call("/api/login", {"password": PASSWORD})[0] == 200)
+    check("the right one is accepted", app.call("/api/login", {"password": PASSWORD})[0] == 200)
     check("a huge request is refused", app.call("/api/login", {"password": "x" * 600_000})[0] == 413)
     check("nobody can send a device list", app.call("/router/devices", {}, OUTSIDE)[0] == 404)
     for _ in range(3):
@@ -218,6 +213,16 @@ def run(server: agh.TestAGH, app: App) -> None:
     for _ in range(8):
         app.call("/api/login", {"password": "guess"}, "127.0.1.99")
     check("guessing is stopped", app.call("/api/login", {"password": PASSWORD}, "127.0.1.99")[0] == 429)
+    said = [app.call("/api/login", {"password": "guess"}, f"127.0.1.{150 + i // 7}")[0] for i in range(40)]
+    check("also with one address after another", said == [401] * 32 + [429] * 8, said)  # with the eight above
+    check("which says so", "in this house" in app.call("/api/login", {"password": PASSWORD}, "127.0.1.190")[1]["error"])
+    check("who is logged in goes on", app.call("/api/state")[0] == 200)
+    app.stop()
+    app.start()
+    for _ in range(50):  # it reads the devices a moment after that
+        if app.call("/api/state")[1]["strangers"]:
+            break
+        time.sleep(.1)
 
     print("Before anything is set up")
     app.hosts((*IPAD, "iPad"), (*LAPTOP, "laptop"), (*PHONE, "Pixel"))
@@ -911,47 +916,82 @@ def round_four(server: agh.TestAGH, app: App) -> None:
     for s in flood:
         s.close()
 
-    print("Another password, set on the router")
+    print("Another PIN, set on the router")
+    global PASSWORD
     was, old = PASSWORD, app.cookie
-    app.set_password("another good password")
+    PASSWORD = "161803"
+    app.stop()
+    app.start()
     check("logs everyone out", app.call("/api/state")[0] == 401)
-    app.set_password(was)
-    app.call("/api/login", {"password": was})
-    old = app.cookie
+    PASSWORD = was
+    app.stop()
+    app.start()
+    app.cookie = old
 
-    print("Changing the password in the app")
+    print("Changing the PIN in the app")
     change = lambda now, new, source="127.0.0.9": app.call("/api/password", {"password": now, "new": new}, source)
     login = lambda password: app.call("/api/login", {"password": password}, headers={"Cookie": ""})[0]
-    check("not with a wrong one", change("wrong", "abcdef") == (400, {"error": "The password you use now is not that one"}))
-    check("not to seven characters", change(was, "abcdefg")[0] == 400 and change(was, None)[0] == 400)
-    check("nor to more than bcrypt looks at", "at most 72" in change(was, "é" * 37)[1]["error"])
+    check("not with a wrong one", change("wrong", "141421") == (400, {"error": "The PIN you use now is not that one"}))
+    check("six digits, no more and no less", all(change(was, other)[0] == 400 for other in ("12345", "1234567", "12345a", "١٢٣٤٥٦", "123456\n", 123456, None)))
     check("so it is as before", app.call("/api/state")[0] == 200)
-    (app.run / "password").chmod(0o400)
-    refused = change(was, "abcdefgh")
-    (app.run / "password").chmod(0o600)
-    check("nor when it cannot be saved", refused[0] == 500 and "Permission denied" in refused[1]["error"] and "as before" in refused[1]["error"] and app.call("/api/state")[0] == 200, refused)
-    (app.state / "ubus-refuses").write_text("")
-    refused = change(was, "abcdefgh")
-    (app.state / "ubus-refuses").unlink()
-    check("nor when the router's side cannot be started", refused[0] == 502 and "Permission denied" in refused[1]["error"] and login(was) == 200, refused)
-    check("eight characters are enough", change(was, "abcdefgh")[0] == 200)
+    app.state.chmod(0o500)
+    refused = change(was, "141421")
+    app.state.chmod(0o700)
+    check("nor when it cannot be saved", refused[0] == 500 and "as before" in refused[1]["error"] and app.call("/api/state")[0] == 200, refused)
+    check("six digits are right", change(was, "141421")[0] == 200)
     check("this device stays logged in", app.call("/api/state")[0] == 200 and app.cookie != old)
     mine, app.cookie = app.cookie, old
     check("the others are logged out", app.call("/api/state")[0] == 401)
-    check("the old password is not valid", login(was) == 401)
+    check("the old PIN is not valid", login(was) == 401)
     app.stop()
     app.start()
-    check("the new one is, after a restart too", login("abcdefgh") == 200)
+    check("the new one is, after a restart too", login("141421") == 200)
     app.cookie = mine
     check("nor is anyone logged out by that", app.call("/api/state")[0] == 200)
     for _ in range(8):
-        change("a wrong guess", "abcdefgh", "127.0.1.98")
-    check("guessing is stopped here too", change("abcdefgh", was, "127.0.1.98")[0] == 429)
+        change("a wrong guess", "141421", "127.0.1.98")
+    check("guessing is stopped here too", change("141421", was, "127.0.1.98")[0] == 429)
     app.cookie = ""
-    check("not without logging in", change("abcdefgh", "abcdefghi")[0] == 401)
-    app.set_password(was)
-    login(was)
+    check("not without logging in", change("141421", "173205")[0] == 401)
+    app.stop()
+    app.command("forget-pin")
+    app.start()
+    check("`service adguard-profiles pin` brings the first one back", login("141421") == 401 and login(was) == 200)
+    other_passwords(app)
     app.call("/api/devices/remove", {"mac": IPAD[0]})
+
+
+def other_passwords(app: App) -> None:
+    print("The passwords of AdGuard and of the router")
+    shadow, adguard = app.run / "shadow", app.run / "adguard.yaml"
+    shadow.write_text(f"root:{passwords.hashed('the router one')}:1:0:99999:7:::\ndaemon:*:0:0:99999:7:::\n")
+    adguard.write_text("http:\n  address: 0.0.0.0:3000\nusers:\n  - name: the-app\n    password: secret\nauth_attempts: 5\n")
+    before = shadow.read_text(), adguard.read_text()
+    same = lambda: (shadow.read_text(), adguard.read_text()) == before
+    def other(of: object, typed: object, new: object) -> tuple[int, dict]:
+        return app.call("/api/other-password", {"of": of, "password": typed, "new": new})
+    for says, *what in (("no such password", "app", PASSWORD, "something new"), ("no such password", None, PASSWORD, "something new"), ("The PIN is not that one", "adguard", "000000", "something new"),
+                        ("at least 6", "adguard", PASSWORD, "12345"), ("at least 8", "router", "the router one", "1234567"), ("at least 8", "router", "the router one", None),
+                        ("at most 72", "router", "the router one", "é" * 37), ("cannot be typed", "router", "the router one", "line\nand line"), ("cannot be typed", "adguard", PASSWORD, "\ud800" * 8),
+                        ("router's password is not that one. Nothing was changed", "router", PASSWORD, "something new"), ("is not that one", "router", "", "something new"), ("is not that one", "router", None, "something new")):
+        status, said = other(*what)
+        check(f"refused, and as it was: {says}, {what[0]}", status == 400 and says in said["error"] and same(), (status, said))
+    (app.state / "ubus-refuses").touch()
+    status, said = other("adguard", PASSWORD, "something new")
+    (app.state / "ubus-refuses").unlink()
+    check("nor when the router's side cannot be started", status == 502 and "Permission denied" in said["error"] and same(), (status, said))
+    check("AdGuard may have six digits, as the app", other("adguard", PASSWORD, "314159")[0] == 200)
+    kept = dict(re.findall(r"- name: (.*)\n +password: (.*)\n", adguard.read_text()))
+    check("only the person's login is another", kept["the-app"] == "secret" and passwords.fits("314159", kept["admin"]) and adguard.read_text().endswith("auth_attempts: 5\n") and shadow.read_text() == before[0], adguard.read_text())
+    check("the router's, with the one it has", other("router", "the router one", "with spaces \\ and ü")[0] == 200)
+    now = shadow.read_text().splitlines()
+    check("only root has another", passwords.fits("with spaces \\ and ü", now[0].split(":")[1]) and now[1] == before[0].splitlines()[1], now)
+    check("the PIN is as before, and nobody is logged out", app.call("/api/state")[0] == 200 and app.call("/api/login", {"password": PASSWORD}, headers={"Cookie": ""})[0] == 200)
+    said = app.call("/api/history")[1]
+    check("both are in the history, without the passwords", all(text in json.dumps(said) for text in ("AdGuard's password", "The router's password")) and "314159" not in json.dumps(said) and "with spaces" not in json.dumps(said))
+    cookie, app.cookie = app.cookie, ""
+    check("not without logging in", other("adguard", PASSWORD, "something new")[0] == 401)
+    app.cookie = cookie
 
 
 def version(number: int, says: str) -> dict:
@@ -1140,7 +1180,7 @@ def notice_shots(app: App, page: object, shot: object) -> None:
 
 def password_shots(page: object, shot: object) -> None:
     page.click("#to-the-router")
-    page.click("#change-password")
+    page.click('[data-key=app]')
     fields = ("#old-password", "#new-password", "#same-password")
 
     def attempt(*values: str) -> None:
@@ -1148,17 +1188,25 @@ def password_shots(page: object, shot: object) -> None:
             page.fill(field, value)
         page.click("#passwords .main")
 
-    for values, text in (((PASSWORD, "abcdefg", "abcdefg"), "at least 8"), ((PASSWORD, "abcdefgh", "abcdefgi"), "not the same"),
-                         (("wrong", "abcdefgh", "abcdefgh"), "not that one")):
+    for values, text in (((PASSWORD, "12345", "12345"), "needs 6 digits"), ((PASSWORD, "141421", "141422"), "not the same"),
+                         (("000000", "141421", "141421"), "not that one")):
         attempt(*values)
         page.wait_for_selector(f"#password-error:has-text('{text}')")
     shot("phone-password")
-    attempt(PASSWORD, "abcdefgh", "abcdefgh")
-    page.wait_for_selector("#toast:has-text('Password changed')")
-    check("the page goes on after a new password", page.evaluate("fetch('/api/state').then(r => r.status)") == 200)
-    page.click("#change-password")
-    attempt("abcdefgh", PASSWORD, PASSWORD)
+    attempt(PASSWORD, "141421", "141421")
+    page.wait_for_selector("#toast:has-text('PIN changed')")
+    check("the page goes on after a new PIN", page.evaluate("fetch('/api/state').then(r => r.status)") == 200)
+    page.click('[data-key=app]')
+    attempt("141421", PASSWORD, PASSWORD)
     page.wait_for_selector("dialog:not([open])", state="attached")
+    for of, now, text in (("adguard", PASSWORD, "AdGuard's password changed"), ("router", "with spaces \\ and ü", "The router's password changed")):
+        page.click(f"[data-key={of}]")
+        attempt("000000", "another one", "another one")
+        page.wait_for_selector("#password-error:has-text('not that one')")
+        shot(f"phone-password-{of}")
+        attempt(now, "another one", "another one")
+        page.wait_for_selector(f'#toast:has-text("{text}")')
+        page.wait_for_selector("dialog:not([open])", state="attached")
     page.click("#leave-router")
 
 
@@ -1810,9 +1858,9 @@ def history(server: agh.TestAGH, app: App) -> None:
     did("AdGuard's switch, used here", "/api/protection", {"on": False}, ("AdGuard", "Protection off", ip))
     did("and back", "/api/protection", {"on": True}, ("AdGuard", "Protection on", ip))
     did("a login", "/api/login", {"password": PASSWORD}, ("This app", "Logged in", ip))
-    did("a password", "/api/password", {"password": PASSWORD, "new": PASSWORD + "2"}, ("Password", "Changed", ip))
-    app.call("/api/password", {"password": PASSWORD + "2", "new": PASSWORD})
-    check("no password or session is in it", PASSWORD not in file.read_text() and app.cookie.split("=")[1] not in file.read_text())
+    did("a PIN", "/api/password", {"password": PASSWORD, "new": "314159"}, ("PIN", "Changed", ip))
+    app.call("/api/password", {"password": "314159", "new": PASSWORD})
+    check("no PIN or session is in it", PASSWORD not in file.read_text() and app.cookie.split("=")[1] not in file.read_text())
 
     house, rules = server.api("blocked_services/get"), server.api("filtering/status")["user_rules"]
     before, more = log(), next(i for i in ("reddit", "discord", "tiktok", "twitch") if i not in house["ids"])
@@ -2194,8 +2242,11 @@ def shots(app: App, folder: Path, status: dict) -> None:
         names = page.evaluate("""async () => [document.title, ...[...document.querySelectorAll("#login h1, #home h1")].map(h => h.textContent.trim()),
             (await (await fetch(document.querySelector("link[rel=manifest]").href)).json()).name]""")
         check("the app has one name: tab, login, page and home screen", names == ["Parental Controls"] * 4, names)
-        page.fill("#password", PASSWORD)
-        page.click("#login button")
+        page.fill("#password", "000000")
+        page.wait_for_selector("#login-error:has-text('not right')")
+        check("a wrong PIN is taken away, and the next can be typed", page.input_value("#password") == "" and page.evaluate("document.activeElement.id") == "password")
+        shot("phone-login-wrong")
+        page.keyboard.type(PASSWORD)  # the last digit sends it
         page.wait_for_selector(".empty")
         shot("phone-empty")
         page.click("[data-add]")
